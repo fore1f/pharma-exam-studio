@@ -1391,6 +1391,87 @@ html, body {
   background: #fff1f2 !important;
 }
 
+/* CBT Mode (薬学共用試験CBT対策) */
+.cbt-hero-box {
+  background: linear-gradient(135deg, #312e81 0%, #4338ca 55%, #4f46e5 100%);
+  color: #ffffff;
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: 0 10px 28px rgba(49, 46, 129, 0.28);
+}
+
+.cbt-hero-box h3 {
+  margin: 0 0 6px;
+  font-size: 19px;
+  font-weight: 800;
+}
+
+.cbt-hero-box p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.65;
+  opacity: 0.95;
+}
+
+.cbt-hero-box .field label {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.cbt-hero-box .field select {
+  background: #ffffff;
+  color: var(--text);
+  border: none;
+  font-weight: 700;
+}
+
+.cbt-q-list {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cbt-q-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1.5px solid var(--border);
+  border-radius: 12px;
+  background: #ffffff;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.cbt-q-row:hover {
+  border-color: #6366f1;
+  background: #eef2ff;
+  transform: translateY(-1px);
+}
+
+.cbt-q-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.cbt-q-snippet {
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.55;
+  font-weight: 600;
+}
+
+.badge-cbt-zone {
+  background: #e0e7ff;
+  color: #3730a3;
+  font-weight: 800;
+}
+
 /* Comparison Tables */
 .cmp-table-wrap {
   overflow-x: auto;

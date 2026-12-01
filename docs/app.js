@@ -58,6 +58,7 @@ const state = {
     active: false,
     title: "",
     isHissuFull: false,
+    isCbt: false,
     questions: [],
     shuffledMap: {}, // idx -> shuffled choices array
     answers: {}, // idx -> Set<number>
@@ -73,6 +74,11 @@ const state = {
     pdfVisible: false,
     lastWrongQuestions: [],
   },
+
+  // CBT対策（ゾーン別過去問選択）
+  cbtFilteredQuestions: [],
+  cbtListLimit: 40,
+  fromCbtPractice: false,
 
   // 法令・○×・比較表・暗記カード
   studyPack: null,
@@ -3271,13 +3277,24 @@ const FULL_MOCK_BLOCKS = {
 function bindMockControls() {
   const tabPrac = document.getElementById("tabPracticeMode");
   const tabMock = document.getElementById("tabMockMode");
+  const tabCbt = document.getElementById("tabCbtMode");
   if (!tabPrac || !tabMock) return;
 
-  tabPrac.addEventListener("click", () => switchExamSubMode("practice"));
+  tabPrac.addEventListener("click", () => {
+    state.fromCbtPractice = false;
+    switchExamSubMode("practice");
+  });
   tabMock.addEventListener("click", () => {
     switchExamSubMode("mock");
     renderMockHistory();
   });
+  if (tabCbt) {
+    tabCbt.addEventListener("click", () => {
+      switchExamSubMode("cbt");
+      refreshCbtQuestionList();
+    });
+  }
+  bindCbtControls();
 
   // メイン：本番フル模試（回数選択＋本番ブロック選択＋10秒カウントダウン）
   document.getElementById("btnStartFullMock").addEventListener("click", async () => {
@@ -3579,6 +3596,7 @@ function buildCurrentMockDraftObj() {
     device: getDeviceLabel(),
     title: state.mock.title,
     isHissuFull: state.mock.isHissuFull,
+    isCbt: Boolean(state.mock.isCbt),
     examsUsed,
     qIds: state.mock.questions.map((q) => q.id),
     orderMap,
@@ -3839,6 +3857,7 @@ async function resumeMockFromDraft() {
   state.mock.active = true;
   state.mock.title = draft.title;
   state.mock.isHissuFull = Boolean(draft.isHissuFull);
+  state.mock.isCbt = Boolean(draft.isCbt);
   state.mock.questions = restoredQuestions;
   state.mock.shuffledMap = shuffledMap;
   state.mock.answers = restoredAnswers;
@@ -3895,10 +3914,17 @@ function recordCurrentMockQuestionTime() {
 
 function switchExamSubMode(mode) {
   state.examMode = mode;
-  document.getElementById("tabPracticeMode").classList.toggle("active", mode === "practice");
-  document.getElementById("tabMockMode").classList.toggle("active", mode === "mock");
-  document.getElementById("practiceContainer").style.display = mode === "practice" ? "block" : "none";
-  document.getElementById("mockContainer").style.display = mode === "mock" ? "block" : "none";
+  document.getElementById("tabPracticeMode")?.classList.toggle("active", mode === "practice");
+  document.getElementById("tabMockMode")?.classList.toggle("active", mode === "mock");
+  document.getElementById("tabCbtMode")?.classList.toggle("active", mode === "cbt");
+  const pEl = document.getElementById("practiceContainer");
+  const mEl = document.getElementById("mockContainer");
+  const cEl = document.getElementById("cbtContainer");
+  if (pEl) pEl.style.display = mode === "practice" ? "block" : "none";
+  if (mEl) mEl.style.display = mode === "mock" ? "block" : "none";
+  if (cEl) cEl.style.display = mode === "cbt" ? "block" : "none";
+  const cbtBar = document.getElementById("cbtReturnBar");
+  if (cbtBar) cbtBar.classList.toggle("open", mode === "practice" && state.fromCbtPractice);
   updateMockReturnBanners();
   refreshMockDraftBanner();
 }
@@ -3943,6 +3969,8 @@ async function startMockByConfig({
   shuffleOrder,
   isHissuFull = false,
   kinkiOnly = false,
+  isCbt = false,
+  customQuestions = null,
 }) {
   const overlay = document.getElementById("countdownOverlay");
   const titleEl = document.getElementById("cdExamTitle");
@@ -3959,6 +3987,9 @@ async function startMockByConfig({
 
   // カウントダウン中に裏側で試験データを読み込み
   const dataPromise = (async () => {
+    if (Array.isArray(customQuestions)) {
+      return customQuestions.slice(0, Math.min(count || customQuestions.length, customQuestions.length));
+    }
     if (kinkiOnly) await loadStudyPack();
     let pool = [];
     if (exam === "all") {
@@ -3969,6 +4000,7 @@ async function startMockByConfig({
     }
     let filtered = pool.filter((q) => {
       if (kinkiOnly && !isKinkiPastQuestion(q.id)) return false;
+      if (isCbt && (q.select_count !== 1 || q.multi_mode === "none")) return false;
       if (q.q_no < startQ || q.q_no > endQ) return false;
       if (section !== "all" && q.section !== section) return false;
       if (subject !== "all" && q.subject !== subject) return false;
@@ -4047,6 +4079,7 @@ async function startMockByConfig({
   state.mock.active = true;
   state.mock.title = `${title}（全${selected.length}問）`;
   state.mock.isHissuFull = isHissuFull;
+  state.mock.isCbt = Boolean(isCbt);
   state.mock.questions = selected;
   state.mock.shuffledMap = shuffledMap;
   state.mock.answers = {};
@@ -4058,6 +4091,7 @@ async function startMockByConfig({
   state.mock.limitSec = limitMin > 0 ? limitMin * 60 : 0;
   state.mock.elapsedSec = 0;
 
+  switchExamSubMode("mock");
   document.getElementById("mockTitleLabel").textContent = state.mock.title;
   document.getElementById("mockSetupPanel").style.display = "none";
   document.getElementById("mockHistoryCard").style.display = "none";
@@ -4374,19 +4408,20 @@ function finishMockExam(timeUp) {
   state.mock.lastWrongQuestions = wrongList;
   const pct = Math.round((correctCount / denom) * 100);
   const avgSec = Math.round(elapsedSec / denom);
-  const passLine = state.mock.title.includes("必須") ? 70 : 65;
+  const isCbt = Boolean(state.mock.isCbt);
+  const passLine = isCbt ? 60 : state.mock.title.includes("必須") ? 70 : 65;
 
   // 必須フル模試の場合は本番の足切りルール（各科目30%以上）も判定！
   const cutoffFails = [];
-  if (state.mock.isHissuFull) {
+  if (state.mock.isHissuFull && !isCbt) {
     Object.entries(bySubj).forEach(([sub, d]) => {
       if (d.total > 0 && (d.correct / d.total) * 100 < 30) {
         cutoffFails.push(`${sub}(${Math.round((d.correct / d.total) * 100)}%)`);
       }
     });
   }
-  // 本番の禁忌肢基準（2問以下で合格・3問以上で無条件不合格＝禁忌落ち）を参考判定！
-  const kinkiFailed = kinkiWrong >= 3;
+  // 本番の禁忌肢基準（2問以下で合格・3問以上で無条件不合格＝禁忌落ち）を参考判定！（CBTは足切り・禁忌落ちなし）
+  const kinkiFailed = !isCbt && kinkiWrong >= 3;
   const isPass = pct >= passLine && cutoffFails.length === 0 && !kinkiFailed;
 
   // ローカル模試履歴に保存
@@ -4441,11 +4476,24 @@ function finishMockExam(timeUp) {
     kinkiMsg = `<div style="margin-top:6px; font-size:11.5px; color:var(--text-sub);">ℹ️ この出題範囲には「🚨禁忌・要注意」タグ付き過去問は含まれていませんでした（公式の禁忌肢は厚労省非公開）</div>`;
   }
 
+  let cbtBorderMsg = "";
+  if (isCbt) {
+    const univNote =
+      pct >= 70
+        ? "🏆 大学独自ボーダー目安（70%以上）も余裕でクリア！"
+        : pct >= 65
+        ? "✅ 多くの大学の独自ボーダー（65%以上）もクリア圏内！"
+        : pct >= 60
+        ? "⚠️ 全国統一基準（60%）は合格！ただし大学独自ボーダー（65〜70%）に向けてもう一歩伸ばしましょう！"
+        : "💪 まずは全国統一合格基準「60%以上」を目指して間違えた問題を復習しましょう！";
+    cbtBorderMsg = `<div style="margin-top:6px; font-size:12.5px; font-weight:800; color:${pct >= 65 ? "#065f46" : "#92400e"};">💻 CBT判定（全国一律60%以上・ゾーン足切りなし）：${univNote}</div>`;
+  }
+
   const verdictLine = kinkiFailed
     ? `💀 得点は ${pct}% ですが、禁忌・要注意ミスが3問以上のため「禁忌落ち警告」です！`
     : isPass
-    ? `🎉 合格基準目安（${passLine}%以上）クリア！素晴らしい結果です！`
-    : `💪 合格基準目安（${passLine}%以上）まであと少し！間違えた問題を復習しましょう`;
+    ? `🎉 ${isCbt ? "CBT全国合格基準（60%以上）" : `合格基準目安（${passLine}%以上）`}クリア！素晴らしい結果です！`
+    : `💪 ${isCbt ? "CBT全国合格基準（60%以上）" : `合格基準目安（${passLine}%以上）`}まであと少し！間違えた問題を復習しましょう`;
 
   const hero = document.getElementById("mockResultHero");
   hero.className = `mock-result-hero ${isPass ? "pass" : "fail"}`;
@@ -4459,6 +4507,7 @@ function finishMockExam(timeUp) {
     <div style="font-size:14px; font-weight:700; color:${isPass ? "#065f46" : "#991b1b"};">
       ${verdictLine}
     </div>
+    ${cbtBorderMsg}
     ${cutoffMsg}
     ${kinkiMsg}
   `;
@@ -4475,6 +4524,39 @@ function finishMockExam(timeUp) {
 
   const subjEl = document.getElementById("mockResultSubjects");
   subjEl.innerHTML = "";
+  if (isCbt) {
+    const byZone = {
+      zone1: { label: "ゾーン1（基礎）", total: 0, correct: 0 },
+      zone2: { label: "ゾーン2（医療）", total: 0, correct: 0 },
+      zone3: { label: "ゾーン3（衛生/臨床）", total: 0, correct: 0 },
+    };
+    Object.entries(bySubj).forEach(([sub, d]) => {
+      const zk = getCbtZoneKeyForSubject(sub);
+      if (byZone[zk]) {
+        byZone[zk].total += d.total;
+        byZone[zk].correct += d.correct;
+      }
+    });
+    const zHdr = document.createElement("div");
+    zHdr.style.cssText = "font-size:13px; font-weight:800; color:#3730a3; margin:0 0 8px;";
+    zHdr.textContent = "💻 CBTゾーン別 正答率";
+    subjEl.appendChild(zHdr);
+    Object.values(byZone).forEach((z) => {
+      if (z.total === 0) return;
+      const zp = Math.round((z.correct / z.total) * 100);
+      const row = document.createElement("div");
+      row.className = "bar-row";
+      row.innerHTML = `
+        <span style="font-weight:800; color:#312e81;">${z.label}</span>
+        <div class="bar-track"><div class="bar-fill" style="width:${zp}%; background:linear-gradient(90deg,#4f46e5,#6366f1);"></div></div>
+        <span style="text-align:right; font-weight:800;">${zp}% (${z.correct}/${z.total})</span>
+      `;
+      subjEl.appendChild(row);
+    });
+    const sep = document.createElement("div");
+    sep.style.cssText = "height:1px; background:var(--border); margin:10px 0;";
+    subjEl.appendChild(sep);
+  }
   Object.entries(bySubj).forEach(([sub, d]) => {
     const sp = Math.round((d.correct / d.total) * 100);
     const barColor = state.mock.isHissuFull && sp < 30 ? "#dc2626" : "linear-gradient(90deg, #0f766e, #14b8a6)";
@@ -4505,6 +4587,310 @@ function finishMockExam(timeUp) {
 
   document.getElementById("mockRunPanel").style.display = "none";
   document.getElementById("mockResultPanel").style.display = "block";
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+// =========================================================================
+// CBT対策モード（薬学共用試験CBT：ゾーン別模試＆過去問選択演習）
+// =========================================================================
+const CBT_ZONES = {
+  zone1: {
+    label: "ゾーン1・基礎",
+    fullLabel: "ゾーン1：基礎系薬学",
+    subjects: ["物理", "化学", "生物"],
+    quotas: { 物理: 30, 化学: 35, 生物: 35 },
+    limitMin: 120,
+  },
+  zone2: {
+    label: "ゾーン2・医療",
+    fullLabel: "ゾーン2：医療薬学",
+    subjects: ["薬理", "病態・薬物治療", "薬剤"],
+    quotas: { 薬理: 35, "病態・薬物治療": 40, 薬剤: 35 },
+    limitMin: 120,
+  },
+  zone3: {
+    label: "ゾーン3・衛生/臨床",
+    fullLabel: "ゾーン3：衛生・社会・臨床",
+    subjects: ["法規・制度・倫理", "衛生", "実務"],
+    quotas: { "法規・制度・倫理": 30, 衛生: 40, 実務: 30 },
+    limitMin: 120,
+  },
+};
+
+function getCbtZoneKeyForSubject(subj) {
+  if (CBT_ZONES.zone1.subjects.includes(subj)) return "zone1";
+  if (CBT_ZONES.zone2.subjects.includes(subj)) return "zone2";
+  return "zone3";
+}
+
+function getCbtZoneLabel(subj) {
+  const k = getCbtZoneKeyForSubject(subj);
+  return CBT_ZONES[k]?.label || "ゾーン3・衛生/臨床";
+}
+
+function bindCbtControls() {
+  document.getElementById("btnStartCbtMock")?.addEventListener("click", () => startCbtZoneMock());
+
+  ["cbtExam", "cbtZone", "cbtSubject", "cbtLevel", "cbtStatus"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("change", () => {
+      state.cbtListLimit = 40;
+      refreshCbtQuestionList();
+    });
+  });
+  document.getElementById("cbtSearch")?.addEventListener("input", () => {
+    state.cbtListLimit = 40;
+    refreshCbtQuestionList();
+  });
+
+  document.getElementById("btnCbtStartPractice")?.addEventListener("click", () => {
+    openCbtPracticeAt(0, false);
+  });
+  document.getElementById("btnCbtStartPracticeShuffle")?.addEventListener("click", () => {
+    openCbtPracticeAt(0, true);
+  });
+  document.getElementById("btnCbtStartFilteredMock")?.addEventListener("click", async () => {
+    if (!state.cbtFilteredQuestions.length) {
+      alert("選択した条件に該当するCBT向け過去問がありません。");
+      return;
+    }
+    const list = [...state.cbtFilteredQuestions];
+    shuffleArray(list);
+    const selected = list.slice(0, Math.min(30, list.length));
+    const limitMin = Math.max(5, Math.ceil(selected.length * 1.2));
+    await startMockByConfig({
+      title: "💻 CBTセレクト模試",
+      exam: "all",
+      section: "all",
+      subject: "all",
+      count: selected.length,
+      limitMin,
+      shuffleOrder: false,
+      isHissuFull: false,
+      isCbt: true,
+      customQuestions: selected,
+    });
+  });
+
+  document.getElementById("btnBackToCbt")?.addEventListener("click", () => {
+    state.fromCbtPractice = false;
+    switchView("exam");
+    switchExamSubMode("cbt");
+    refreshCbtQuestionList();
+  });
+}
+
+function pickBySubjectQuotas(pool, quotas) {
+  const picked = [];
+  const usedIds = new Set();
+  Object.entries(quotas).forEach(([subj, target]) => {
+    const subPool = pool.filter((q) => q.subject === subj);
+    shuffleArray(subPool);
+    subPool.slice(0, target).forEach((q) => {
+      picked.push(q);
+      usedIds.add(q.id);
+    });
+  });
+  // 単年度などで科目ごとの問題数が規定より少ない場合は同ゾーンの残り問題から補充
+  const totalTarget = Object.values(quotas).reduce((a, b) => a + b, 0);
+  if (picked.length < totalTarget) {
+    const allowedSubjs = new Set(Object.keys(quotas));
+    const extras = pool.filter((q) => allowedSubjs.has(q.subject) && !usedIds.has(q.id));
+    shuffleArray(extras);
+    extras.slice(0, totalTarget - picked.length).forEach((q) => picked.push(q));
+  }
+  return picked;
+}
+
+async function startCbtZoneMock() {
+  const zoneKey = document.getElementById("cbtMockZone")?.value || "zone1";
+  const examVal = document.getElementById("cbtMockExam")?.value || "all";
+  const levelVal = document.getElementById("cbtMockLevel")?.value || "all_single";
+
+  let pool = [];
+  if (examVal === "all") {
+    await loadAllExams();
+    pool = ALL_EXAM_NUMS.flatMap((n) => state.examCache[n] || []);
+  } else {
+    pool = await loadExamData(Number(examVal));
+  }
+
+  // CBTは原則「5肢択一（1つ選択）」のみ
+  pool = pool.filter((q) => {
+    if (q.select_count !== 1 || q.multi_mode === "none") return false;
+    if (levelVal === "hissu" && q.section !== "必須") return false;
+    return true;
+  });
+
+  let selected = [];
+  let title = "💻 CBT模試";
+  let limitMin = 120;
+  const examTag = examVal === "all" ? "10年分" : `第${examVal}回`;
+
+  if (zoneKey === "all_310") {
+    const z1 = pickBySubjectQuotas(pool, CBT_ZONES.zone1.quotas);
+    const z2 = pickBySubjectQuotas(pool, CBT_ZONES.zone2.quotas);
+    const z3 = pickBySubjectQuotas(pool, CBT_ZONES.zone3.quotas);
+    selected = [...z1, ...z2, ...z3];
+    title = `💻 CBT全ゾーン通し模試（${examTag}）`;
+    limitMin = 360;
+  } else if (zoneKey === "mini_30") {
+    const z1 = pickBySubjectQuotas(pool, { 物理: 3, 化学: 4, 生物: 3 });
+    const z2 = pickBySubjectQuotas(pool, { 薬理: 3, "病態・薬物治療": 4, 薬剤: 3 });
+    const z3 = pickBySubjectQuotas(pool, { "法規・制度・倫理": 3, 衛生: 4, 実務: 3 });
+    selected = [...z1, ...z2, ...z3];
+    title = `💻 CBTミニ模試（${examTag}）`;
+    limitMin = 35;
+  } else {
+    const z = CBT_ZONES[zoneKey] || CBT_ZONES.zone1;
+    selected = pickBySubjectQuotas(pool, z.quotas);
+    title = `💻 CBT ${z.fullLabel}（${examTag}）`;
+    limitMin = z.limitMin;
+  }
+
+  if (!selected.length) {
+    alert("選択した条件に合う5肢択一の過去問が見つかりませんでした。試験回を「10年分すべて」に変更してお試しください。");
+    return;
+  }
+
+  // 単年度などで問題数が少ない場合は時間を比例調整（1問1.2分目安）
+  if (examVal !== "all" && selected.length < 80) {
+    limitMin = Math.max(10, Math.ceil(selected.length * 1.2));
+  }
+
+  await startMockByConfig({
+    title,
+    exam: examVal,
+    section: "all",
+    subject: "all",
+    count: selected.length,
+    limitMin,
+    shuffleOrder: false,
+    isHissuFull: false,
+    isCbt: true,
+    customQuestions: selected,
+  });
+}
+
+async function refreshCbtQuestionList() {
+  const examVal = document.getElementById("cbtExam")?.value || "all";
+  const zoneVal = document.getElementById("cbtZone")?.value || "all";
+  const subjVal = document.getElementById("cbtSubject")?.value || "all";
+  const levelVal = document.getElementById("cbtLevel")?.value || "hissu";
+  const statusVal = document.getElementById("cbtStatus")?.value || "all";
+  const kw = (document.getElementById("cbtSearch")?.value || "").trim().toLowerCase();
+
+  const countEl = document.getElementById("cbtMatchCount");
+  if (countEl) countEl.textContent = "過去問を読み込み中...";
+
+  let pool = [];
+  if (examVal === "all") {
+    await loadAllExams();
+    pool = ALL_EXAM_NUMS.flatMap((n) => state.examCache[n] || []);
+  } else {
+    pool = await loadExamData(Number(examVal));
+  }
+
+  const matched = pool.filter((q) => {
+    if (q.select_count !== 1 || q.multi_mode === "none") return false;
+    if (levelVal === "hissu" && q.section !== "必須") return false;
+    if (zoneVal !== "all" && getCbtZoneKeyForSubject(q.subject) !== zoneVal) return false;
+    if (subjVal !== "all" && q.subject !== subjVal) return false;
+    if (statusVal === "unanswered" && state.progress.answers[q.id]) return false;
+    if (statusVal === "wrong") {
+      const a = state.progress.answers[q.id];
+      if (!a || a.correct) return false;
+    }
+    if (statusVal === "bookmarked" && !state.progress.bookmarks[q.id]) return false;
+    if (kw) {
+      const hay = `${q.stem || ""} ${q.text || ""} ${q.subject} 第${q.exam}回 問${q.q_no}`.toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+
+  state.cbtFilteredQuestions = matched;
+  if (countEl) {
+    countEl.textContent = `該当するCBT向け過去問（5肢択一）：${matched.length} 問`;
+  }
+  renderCbtQuestionRows();
+}
+
+function renderCbtQuestionRows() {
+  const listEl = document.getElementById("cbtQuestionList");
+  if (!listEl) return;
+  const list = state.cbtFilteredQuestions || [];
+  listEl.innerHTML = "";
+
+  if (!list.length) {
+    listEl.innerHTML = `<div style="padding:18px; text-align:center; color:var(--text-sub); font-size:13.5px;">条件に一致するCBT向け過去問（5肢択一）がありません。絞り込み条件を変えてお試しください。</div>`;
+    return;
+  }
+
+  const shown = list.slice(0, state.cbtListLimit);
+  shown.forEach((q, idx) => {
+    const prev = state.progress.answers[q.id];
+    const prevHtml = prev
+      ? prev.correct
+        ? `<span class="badge" style="background:#d1fae5;color:#065f46;">○ 正解済</span>`
+        : `<span class="badge" style="background:#fee2e2;color:#991b1b;">× 要復習</span>`
+      : `<span class="badge" style="background:#f1f5f9;color:#475569;">未回答</span>`;
+    const kinkiHtml = isKinkiPastQuestion(q.id)
+      ? `<span class="badge badge-kinki" style="font-size:10px; padding:1px 6px;">🚨 禁忌</span>`
+      : "";
+    const rawText = (q.stem || q.text || "").replace(/\s+/g, " ").trim();
+    const snippet = rawText.length > 78 ? `${rawText.slice(0, 78)}…` : rawText || `第${q.exam}回 問${q.q_no}（画像問題）`;
+
+    const row = document.createElement("div");
+    row.className = "cbt-q-row";
+    row.innerHTML = `
+      <div style="flex:1; min-width:220px;">
+        <div class="cbt-q-meta">
+          <span class="badge badge-exam">第${q.exam}回 問${q.q_no}</span>
+          <span class="badge badge-cbt-zone">${escapeHtml(getCbtZoneLabel(q.subject))}</span>
+          <span class="badge badge-subj">${escapeHtml(q.subject)}</span>
+          <span class="badge badge-sec">${escapeHtml(q.section)}</span>
+          ${kinkiHtml}
+          ${prevHtml}
+        </div>
+        <div class="cbt-q-snippet">${escapeHtml(snippet)}</div>
+      </div>
+      <button type="button" class="btn btn-primary btn-sm">この問題から解く →</button>
+    `;
+    row.addEventListener("click", () => openCbtPracticeAt(idx, false));
+    listEl.appendChild(row);
+  });
+
+  if (list.length > state.cbtListLimit) {
+    const moreWrap = document.createElement("div");
+    moreWrap.style.cssText = "text-align:center; margin-top:8px;";
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn btn-secondary btn-sm";
+    moreBtn.textContent = `さらに表示する（残り ${list.length - state.cbtListLimit} 問）`;
+    moreBtn.addEventListener("click", () => {
+      state.cbtListLimit += 40;
+      renderCbtQuestionRows();
+    });
+    moreWrap.appendChild(moreBtn);
+    listEl.appendChild(moreWrap);
+  }
+}
+
+function openCbtPracticeAt(startIdx, doShuffle) {
+  if (!state.cbtFilteredQuestions.length) {
+    alert("条件に該当する過去問がありません。");
+    return;
+  }
+  const list = [...state.cbtFilteredQuestions];
+  if (doShuffle) shuffleArray(list);
+  state.filteredQuestions = list;
+  state.currentIndex = doShuffle ? 0 : Math.min(startIdx, list.length - 1);
+  state.fromCbtPractice = true;
+  const retText = document.getElementById("cbtReturnText");
+  if (retText) retText.textContent = `💻 CBT過去問セレクト（全${list.length}問・5肢択一）を学習中`;
+  document.getElementById("examMatchCount").textContent = `💻 CBT過去問セレクト（${list.length}問）`;
+  switchExamSubMode("practice");
+  renderCurrentQuestion();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
