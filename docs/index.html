@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="薬学国試マスター" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=20261201a" />
+  <link rel="stylesheet" href="./styles.css?v=20261205a" />
   <title>薬剤師国家試験 過去問＆法令マスター</title>
 </head>
 <body>
@@ -473,7 +473,7 @@
               <h3>💻 薬学共用試験 CBT ゾーン別模試（5肢択一・全国基準60%判定）</h3>
               <p>
                 CBT本番と同じ<strong>ゾーン1（基礎100問）・ゾーン2（医療110問）・ゾーン3（衛生/社会/臨床100問）</strong>の配分でタイム計測＆一括採点！<br />
-                <span style="font-size:11.5px; opacity:0.88;">※薬学共用試験センターはCBT本試験の過去問を公式非公開としているため、CBTと同一形式（5肢択一）の公式国試過去問10年分（計1,802問・うち基礎必須900問）をCBT3ゾーンへ自動分類して出題します。</span>
+                <span style="font-size:11.5px; opacity:0.88;">※薬学共用試験センターはCBT本試験の過去問を公式非公開としているため、CBTと同一形式（単問・1つ選べ）の公式国試過去問10年分（独立単問1,234問・うち基礎必須900問）をCBT3ゾーンへ自動分類して出題します。</span>
               </p>
               <div class="filter-grid" style="margin-bottom:14px;">
                 <div class="field">
@@ -505,8 +505,9 @@
                 <div class="field">
                   <label for="cbtMockLevel">出題レベル</label>
                   <select id="cbtMockLevel">
-                    <option value="all_single" selected>標準〜応用（全5肢択一・1,802問）</option>
-                    <option value="hissu">基礎固め（必須レベルのみ・900問）</option>
+                    <option value="standalone" selected>標準〜応用（独立単問すべて・1,234問・推奨）</option>
+                    <option value="hissu">基礎固め（必須単問のみ・900問）</option>
+                    <option value="with_linked">症例連問も含む（連問はセット連続出題）</option>
                   </select>
                 </div>
               </div>
@@ -532,7 +533,7 @@
               <div class="field">
                 <label for="cbtExam">過去問（試験回）</label>
                 <select id="cbtExam">
-                  <option value="all" selected>すべて（10年分・1,802問）</option>
+                  <option value="all" selected>すべて（10年分・独立単問1,234問）</option>
                   <option value="111">第111回（2026年）</option>
                   <option value="110">第110回（2025年）</option>
                   <option value="109">第109回（2024年）</option>
@@ -570,10 +571,11 @@
                 </select>
               </div>
               <div class="field">
-                <label for="cbtLevel">レベル</label>
+                <label for="cbtLevel">レベル・形式</label>
                 <select id="cbtLevel">
-                  <option value="hissu" selected>基礎中心（必須のみ・900問）</option>
-                  <option value="all_single">標準〜応用（全5肢択一・1,802問）</option>
+                  <option value="hissu" selected>基礎中心（必須単問のみ・900問）</option>
+                  <option value="standalone">標準〜応用（独立単問すべて・1,234問）</option>
+                  <option value="with_linked">症例連問も含む（連問は必ず連続表示）</option>
                 </select>
               </div>
               <div class="field">
@@ -1006,6 +1008,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261201a"></script>
+  <script src="./app.js?v=20261205a"></script>
 </body>
 </html>

@@ -522,7 +522,7 @@ async function init() {
 
 async function loadExamData(examNum) {
   if (state.examCache[examNum]) return state.examCache[examNum];
-  const resp = await fetch(`./data/exams/exam_${examNum}.json?v=20261122b`);
+  const resp = await fetch(`./data/exams/exam_${examNum}.json?v=20261205a`);
   if (!resp.ok) throw new Error(`exam_${examNum}.json load failed`);
   const data = await resp.json();
   state.examCache[examNum] = data.questions || [];
@@ -606,7 +606,7 @@ function bindExamControls() {
   document.getElementById("fSearch").addEventListener("input", () => applyExamFilter());
 
   document.getElementById("btnShuffle").addEventListener("click", () => {
-    shuffleArray(state.filteredQuestions);
+    state.filteredQuestions = shufflePreservingLeadGroups(state.filteredQuestions);
     state.currentIndex = 0;
     renderCurrentQuestion();
   });
@@ -823,6 +823,7 @@ function renderCurrentQuestion() {
     <span class="badge badge-exam">第${q.exam}回 問${q.q_no}</span>
     <span class="badge badge-sec">${q.section}問題</span>
     <span class="badge badge-subj">${q.subject}</span>
+    ${buildLeadBadgeHtml(q)}
     ${kinkiBadge}
     ${q.select_count > 1 ? `<span class="badge badge-multi">${q.select_count}つ選択</span>` : ""}
     ${prevBadge}
@@ -920,7 +921,7 @@ function renderCurrentQuestion() {
     });
   } else {
     choicesEl.className = "choices-bar";
-    const numChoices = Math.max(5, q.max_choice || 5);
+    const numChoices = Number(q.max_choice) || 5;
     for (let c = 1; c <= numChoices; c++) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -4008,7 +4009,10 @@ async function startMockByConfig({
       if (shuffleOrder && q.multi_mode === "none") return false;
       return true;
     });
-    if (shuffleOrder) shuffleArray(filtered);
+    if (shuffleOrder) {
+      filtered = shufflePreservingLeadGroups(filtered);
+      return slicePreservingLeadGroups(filtered, Math.min(count, filtered.length));
+    }
     return filtered.slice(0, Math.min(count, filtered.length));
   })();
 
@@ -4166,6 +4170,7 @@ function renderMockQuestion() {
     <span class="badge badge-exam">問題 ${i + 1} / ${state.mock.questions.length}</span>
     <span class="badge badge-sec">第${q.exam}回 問${q.q_no}（${q.section}）</span>
     <span class="badge badge-subj">${q.subject}</span>
+    ${buildLeadBadgeHtml(q)}
     ${q.select_count > 1 ? `<span class="badge badge-multi">${q.select_count}つ選択</span>` : ""}
   `;
   updateMockFlagBtn();
@@ -4244,7 +4249,7 @@ function renderMockQuestion() {
     });
   } else {
     choicesEl.className = "choices-bar";
-    const numChoices = Math.max(5, q.max_choice || 5);
+    const numChoices = Number(q.max_choice) || 5;
     for (let c = 1; c <= numChoices; c++) {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -4653,9 +4658,8 @@ function bindCbtControls() {
       alert("選択した条件に該当するCBT向け過去問がありません。");
       return;
     }
-    const list = [...state.cbtFilteredQuestions];
-    shuffleArray(list);
-    const selected = list.slice(0, Math.min(30, list.length));
+    const list = shufflePreservingLeadGroups(state.cbtFilteredQuestions);
+    const selected = slicePreservingLeadGroups(list, Math.min(30, list.length));
     const limitMin = Math.max(5, Math.ceil(selected.length * 1.2));
     await startMockByConfig({
       title: "💻 CBTセレクト模試",
@@ -4683,20 +4687,27 @@ function pickBySubjectQuotas(pool, quotas) {
   const picked = [];
   const usedIds = new Set();
   Object.entries(quotas).forEach(([subj, target]) => {
-    const subPool = pool.filter((q) => q.subject === subj);
-    shuffleArray(subPool);
-    subPool.slice(0, target).forEach((q) => {
-      picked.push(q);
-      usedIds.add(q.id);
+    const subPool = shufflePreservingLeadGroups(pool.filter((q) => q.subject === subj && !usedIds.has(q.id)));
+    const chosen = slicePreservingLeadGroups(subPool, target);
+    chosen.forEach((q) => {
+      if (!usedIds.has(q.id)) {
+        picked.push(q);
+        usedIds.add(q.id);
+      }
     });
   });
-  // 単年度などで科目ごとの問題数が規定より少ない場合は同ゾーンの残り問題から補充
+  // 単年度などで科目ごとの問題数が規定より少ない場合は同ゾーンの残り問題から補充（連問セット単位を維持）
   const totalTarget = Object.values(quotas).reduce((a, b) => a + b, 0);
   if (picked.length < totalTarget) {
     const allowedSubjs = new Set(Object.keys(quotas));
-    const extras = pool.filter((q) => allowedSubjs.has(q.subject) && !usedIds.has(q.id));
-    shuffleArray(extras);
-    extras.slice(0, totalTarget - picked.length).forEach((q) => picked.push(q));
+    const extras = shufflePreservingLeadGroups(pool.filter((q) => allowedSubjs.has(q.subject) && !usedIds.has(q.id)));
+    const extraChosen = slicePreservingLeadGroups(extras, totalTarget - picked.length);
+    extraChosen.forEach((q) => {
+      if (!usedIds.has(q.id)) {
+        picked.push(q);
+        usedIds.add(q.id);
+      }
+    });
   }
   return picked;
 }
@@ -4704,22 +4715,38 @@ function pickBySubjectQuotas(pool, quotas) {
 async function startCbtZoneMock() {
   const zoneKey = document.getElementById("cbtMockZone")?.value || "zone1";
   const examVal = document.getElementById("cbtMockExam")?.value || "all";
-  const levelVal = document.getElementById("cbtMockLevel")?.value || "all_single";
+  const levelVal = document.getElementById("cbtMockLevel")?.value || "standalone";
 
-  let pool = [];
+  let rawPool = [];
   if (examVal === "all") {
     await loadAllExams();
-    pool = ALL_EXAM_NUMS.flatMap((n) => state.examCache[n] || []);
+    rawPool = ALL_EXAM_NUMS.flatMap((n) => state.examCache[n] || []);
   } else {
-    pool = await loadExamData(Number(examVal));
+    rawPool = await loadExamData(Number(examVal));
   }
 
-  // CBTは原則「5肢択一（1つ選択）」のみ
-  pool = pool.filter((q) => {
-    if (q.select_count !== 1 || q.multi_mode === "none") return false;
-    if (levelVal === "hissu" && q.section !== "必須") return false;
-    return true;
-  });
+  let pool = [];
+  if (levelVal === "with_linked") {
+    // 症例連問も含める場合：単問の1つ選べ＋「連問セットの全問が1つ選べ」のセットのみを採用し、片割れを防止
+    const groups = groupQuestionsByLead(rawPool);
+    groups.forEach((grp) => {
+      if (grp.length === 1) {
+        const q = grp[0];
+        if (q.select_count === 1 && q.multi_mode !== "none") pool.push(q);
+      } else {
+        const allValid = grp.every((q) => q.select_count === 1 && q.multi_mode !== "none");
+        if (allValid) pool.push(...grp);
+      }
+    });
+  } else {
+    // CBT本番形式（独立単問・1つ選べのみ：連問の片割れや分断をゼロにする）
+    pool = rawPool.filter((q) => {
+      if (q.select_count !== 1 || q.multi_mode === "none") return false;
+      if (q.has_lead || q.lead_group) return false;
+      if (levelVal === "hissu" && q.section !== "必須") return false;
+      return true;
+    });
+  }
 
   let selected = [];
   let title = "💻 CBT模試";
@@ -4790,29 +4817,54 @@ async function refreshCbtQuestionList() {
     pool = await loadExamData(Number(examVal));
   }
 
-  const matched = pool.filter((q) => {
-    if (q.select_count !== 1 || q.multi_mode === "none") return false;
-    if (levelVal === "hissu" && q.section !== "必須") return false;
-    if (zoneVal !== "all" && getCbtZoneKeyForSubject(q.subject) !== zoneVal) return false;
-    if (subjVal !== "all" && q.subject !== subjVal) return false;
-    if (statusVal === "unanswered" && state.progress.answers[q.id]) return false;
-    if (statusVal === "wrong") {
-      const a = state.progress.answers[q.id];
-      if (!a || a.correct) return false;
-    }
-    if (statusVal === "bookmarked" && !state.progress.bookmarks[q.id]) return false;
-    if (kw) {
-      const hay = `${q.stem || ""} ${q.text || ""} ${q.subject} 第${q.exam}回 問${q.q_no}`.toLowerCase();
-      if (!hay.includes(kw)) return false;
-    }
-    return true;
-  });
+  let matched = [];
+  if (levelVal === "with_linked") {
+    // 連問を含む場合は、連問セット単位でまとめて残す（1問でも条件一致したら同セット全問を連続表示）
+    const groups = groupQuestionsByLead(pool);
+    groups.forEach((grp) => {
+      if (grp.length === 1) {
+        const q = grp[0];
+        if (q.select_count !== 1 || q.multi_mode === "none") return;
+        if (!matchesCbtFilterItem(q, zoneVal, subjVal, statusVal, kw)) return;
+        matched.push(q);
+      } else {
+        const allValid = grp.every((q) => q.multi_mode !== "none");
+        if (!allValid) return;
+        const anyHit = grp.some((q) => matchesCbtFilterItem(q, zoneVal, subjVal, statusVal, kw));
+        if (anyHit) matched.push(...grp);
+      }
+    });
+  } else {
+    matched = pool.filter((q) => {
+      if (q.select_count !== 1 || q.multi_mode === "none") return false;
+      if (q.has_lead || q.lead_group) return false;
+      if (levelVal === "hissu" && q.section !== "必須") return false;
+      return matchesCbtFilterItem(q, zoneVal, subjVal, statusVal, kw);
+    });
+  }
 
   state.cbtFilteredQuestions = matched;
   if (countEl) {
-    countEl.textContent = `該当するCBT向け過去問（5肢択一）：${matched.length} 問`;
+    const modeNote = levelVal === "with_linked" ? "単問＋症例連問セット" : "独立単問・1つ選べ";
+    countEl.textContent = `該当するCBT向け過去問（${modeNote}）：${matched.length} 問`;
   }
   renderCbtQuestionRows();
+}
+
+function matchesCbtFilterItem(q, zoneVal, subjVal, statusVal, kw) {
+  if (zoneVal !== "all" && getCbtZoneKeyForSubject(q.subject) !== zoneVal) return false;
+  if (subjVal !== "all" && q.subject !== subjVal) return false;
+  if (statusVal === "unanswered" && state.progress.answers[q.id]) return false;
+  if (statusVal === "wrong") {
+    const a = state.progress.answers[q.id];
+    if (!a || a.correct) return false;
+  }
+  if (statusVal === "bookmarked" && !state.progress.bookmarks[q.id]) return false;
+  if (kw) {
+    const hay = `${q.stem || ""} ${q.text || ""} ${q.subject} 第${q.exam}回 問${q.q_no}`.toLowerCase();
+    if (!hay.includes(kw)) return false;
+  }
+  return true;
 }
 
 function renderCbtQuestionRows() {
@@ -4849,6 +4901,7 @@ function renderCbtQuestionRows() {
           <span class="badge badge-cbt-zone">${escapeHtml(getCbtZoneLabel(q.subject))}</span>
           <span class="badge badge-subj">${escapeHtml(q.subject)}</span>
           <span class="badge badge-sec">${escapeHtml(q.section)}</span>
+          ${buildLeadBadgeHtml(q)}
           ${kinkiHtml}
           ${prevHtml}
         </div>
@@ -4881,13 +4934,14 @@ function openCbtPracticeAt(startIdx, doShuffle) {
     alert("条件に該当する過去問がありません。");
     return;
   }
-  const list = [...state.cbtFilteredQuestions];
-  if (doShuffle) shuffleArray(list);
+  const list = doShuffle
+    ? shufflePreservingLeadGroups(state.cbtFilteredQuestions)
+    : [...state.cbtFilteredQuestions];
   state.filteredQuestions = list;
   state.currentIndex = doShuffle ? 0 : Math.min(startIdx, list.length - 1);
   state.fromCbtPractice = true;
   const retText = document.getElementById("cbtReturnText");
-  if (retText) retText.textContent = `💻 CBT過去問セレクト（全${list.length}問・5肢択一）を学習中`;
+  if (retText) retText.textContent = `💻 CBT過去問セレクト（全${list.length}問）を学習中`;
   document.getElementById("examMatchCount").textContent = `💻 CBT過去問セレクト（${list.length}問）`;
   switchExamSubMode("practice");
   renderCurrentQuestion();
@@ -4897,6 +4951,55 @@ function openCbtPracticeAt(startIdx, doShuffle) {
 // =========================================================================
 // ユーティリティ
 // =========================================================================
+function buildLeadBadgeHtml(q) {
+  if (!q || !q.lead_group) return "";
+  const label = q.lead_range ? `${q.lead_range}（${q.lead_index}/${q.lead_total}）` : "連問";
+  return `<span class="badge badge-lead" title="同じ症例・リード文を共有する連続問題">🔗 連問 ${escapeHtml(label)}</span>`;
+}
+
+function groupQuestionsByLead(arr) {
+  const groups = [];
+  const groupMap = new Map();
+  arr.forEach((q) => {
+    if (q.lead_group) {
+      let grp = groupMap.get(q.lead_group);
+      if (!grp) {
+        grp = [];
+        groupMap.set(q.lead_group, grp);
+        groups.push(grp);
+      }
+      grp.push(q);
+    } else {
+      groups.push([q]);
+    }
+  });
+  groups.forEach((grp) => {
+    if (grp.length > 1) grp.sort((a, b) => a.q_no - b.q_no);
+  });
+  return groups;
+}
+
+function shufflePreservingLeadGroups(arr) {
+  const groups = groupQuestionsByLead(arr);
+  shuffleArray(groups);
+  return groups.flat();
+}
+
+function slicePreservingLeadGroups(arr, maxCount) {
+  const groups = groupQuestionsByLead(arr);
+  const out = [];
+  for (const grp of groups) {
+    if (out.length === 0 && grp.length > maxCount) {
+      out.push(...grp);
+      break;
+    }
+    if (out.length + grp.length <= maxCount) {
+      out.push(...grp);
+    }
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
 function shuffleArray(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
