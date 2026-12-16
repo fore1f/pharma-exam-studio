@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="薬学国試マスター" />
   <link rel="manifest" href="./manifest.json" />
-  <link rel="stylesheet" href="./styles.css?v=20261205a" />
+  <link rel="stylesheet" href="./styles.css?v=20261216b" />
   <title>薬剤師国家試験 過去問＆法令マスター</title>
 </head>
 <body>
@@ -103,6 +103,19 @@
         <div id="cbtReturnBar" class="mock-return-banner" style="background:#eef2ff; border-color:#6366f1; color:#312e81;">
           <strong id="cbtReturnText">💻 CBT対策の過去問セットを学習中です</strong>
           <button type="button" class="btn btn-primary btn-sm" id="btnBackToCbt">← CBT過去問選択に戻る</button>
+        </div>
+
+        <!-- 模試の採点結果から「間違い学び直し（全問クリアまで）」へ飛んだ時の専用進捗バー -->
+        <div id="relearnBar" class="relearn-banner" style="display:none;">
+          <div class="relearn-banner-top">
+            <strong id="relearnBarTitle">🔥 間違いまとめて学び直し（第1周目）</strong>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btnRelearnAiSettings">⚙️ AI解説設定</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btnRelearnBackToResult">← 採点結果に戻る</button>
+            </div>
+          </div>
+          <div class="relearn-stats-row" id="relearnStatsRow"></div>
+          <div id="relearnRoundDoneBox" class="relearn-round-done" style="display:none;"></div>
         </div>
 
         <!-- 模試の採点結果から「復習・解説」へ飛んだ時の戻りバー -->
@@ -443,17 +456,28 @@
             <div class="card">
               <div id="mockResultHero" class="mock-result-hero pass"></div>
 
+              <!-- 間違えた問題だけまとめて学び直しコーナー（採点直後にすぐ使える） -->
+              <div id="mockRelearnCard" class="mock-relearn-card" style="display:none;"></div>
+
               <div class="kpi-grid" id="mockResultKpis"></div>
 
               <h3 style="margin:14px 0 8px; font-size:15px;">科目別の正答率</h3>
               <div id="mockResultSubjects"></div>
 
               <div style="display:flex; gap:10px; flex-wrap:wrap; margin:16px 0;">
-                <button type="button" class="btn btn-primary" id="btnMockReviewWrong">🔁 間違えた問題だけ練習モードで復習</button>
+                <button type="button" class="btn btn-primary" id="btnMockReviewWrong">🔁 間違えた問題だけ1問ずつ学び直し</button>
+                <button type="button" class="btn btn-accent" id="btnMockRevengeFooter">⏱ 間違えた問題だけでリベンジ模試</button>
+                <button type="button" class="btn btn-secondary" id="btnMockBackToCbt" style="display:none;">💻 CBT対策画面に戻る</button>
                 <button type="button" class="btn btn-secondary" id="btnMockBackToSetup">⏱ 別の試験に挑戦する</button>
               </div>
 
-              <h3 style="margin:14px 0 8px; font-size:15px;">全問題の採点結果一覧（タップで解説・復習）</h3>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin:14px 0 8px;">
+                <h3 style="margin:0; font-size:15px;">採点結果一覧（タップで解説・復習）</h3>
+                <div class="mock-table-filter" id="mockTableFilter">
+                  <button type="button" class="btn btn-primary btn-sm" id="btnMockFilterAll">すべて表示</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btnMockFilterWrong">❌ 間違い・未解答のみ</button>
+                </div>
+              </div>
               <div class="cmp-table-wrap">
                 <table class="log-table" id="mockResultTable">
                   <thead>
@@ -1008,6 +1032,52 @@
     </div>
   </div>
 
-  <script src="./app.js?v=20261205a"></script>
+  <!-- Gemini AI Explanation Settings Modal -->
+  <div class="modal-backdrop" id="aiSettingModal">
+    <div class="modal-card" style="max-width:540px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
+        <h3 style="margin:0; font-size:17px; color:#4f46e5;">✨ AI解説設定（Gemini API）</h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="btnCloseAiSetting">閉じる</button>
+      </div>
+      <p style="margin:0 0 12px; font-size:13px; color:var(--text-sub); line-height:1.6;">
+        GoogleのGemini APIキーを設定すると、間違えた問題の解説（正解の理由・誤答の理由・全選択肢の○×・暗記のコツ）をその場で自動生成して表示・保存できます。<br />
+        <strong style="color:#065f46;">🔒 APIキーはこの端末のブラウザ内にのみ保存され、GitHubや外部には共有されません。</strong>
+      </p>
+
+      <div class="field" style="margin-bottom:12px;">
+        <label for="aiApiKeyInput" style="display:block; font-weight:700; font-size:13px; margin-bottom:4px;">Gemini APIキー</label>
+        <div style="display:flex; gap:6px;">
+          <input type="password" id="aiApiKeyInput" placeholder="AIza..." style="flex:1; padding:10px 12px; border:1.5px solid var(--border); border-radius:10px; font-size:14px;" autocomplete="off" />
+          <button type="button" class="btn btn-secondary btn-sm" id="btnToggleAiKeyVis">👁 表示</button>
+        </div>
+        <div style="margin-top:6px; font-size:12px; color:var(--text-sub);">
+          APIキーをお持ちでない場合：<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#4f46e5; font-weight:700;">Google AI Studio（公式）で取得する ↗</a>
+        </div>
+      </div>
+
+      <div class="field" style="margin-bottom:12px;">
+        <label for="aiModelSelect" style="display:block; font-weight:700; font-size:13px; margin-bottom:4px;">使用するGeminiモデル</label>
+        <select id="aiModelSelect" style="width:100%; padding:10px 12px; border:1.5px solid var(--border); border-radius:10px; font-size:14px;">
+          <option value="gemini-3.6-flash">Gemini 3.6 Flash（標準・バランス◎ おすすめ）</option>
+          <option value="gemini-3.8-flash">Gemini 3.8 Flash（より詳しい高精度解説）</option>
+          <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（超高速・低コスト）</option>
+        </select>
+      </div>
+
+      <label style="display:flex; align-items:flex-start; gap:8px; font-size:13px; font-weight:700; color:var(--text); margin-bottom:14px; cursor:pointer; background:#f8fafc; padding:10px 12px; border-radius:10px; border:1px solid var(--border);">
+        <input type="checkbox" id="aiAutoOnWrong" checked style="margin-top:2px; width:16px; height:16px;" />
+        <span>間違えたとき・誤答の学び直し中に自動でAI解説を生成する（生成済みは自動保存して2回目以降は即表示）</span>
+      </label>
+
+      <div id="aiSettingStatus" style="font-size:12.5px; font-weight:700; margin-bottom:12px; display:none;"></div>
+
+      <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:space-between;">
+        <button type="button" class="btn btn-secondary btn-sm" id="btnClearAiKey" style="color:#dc2626; border-color:#fca5a5;">🗑 キーを削除</button>
+        <button type="button" class="btn btn-primary" id="btnSaveAiSetting">💾 設定を保存する</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js?v=20261216b"></script>
 </body>
 </html>

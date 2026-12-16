@@ -15,6 +15,10 @@ const PARENT_WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbwBlhtH0KjJv
 const AUTH_HASH = "6abed39429b147f70634cb1fc554069f2e53d6bbf03487daac82bead1a050af2";
 const AUTH_SESSION_KEY = "pharma_exam_auth_ok_v1";
 const PARENT_MUTE_KEY = "pharma_exam_parent_mute_v1";
+const GEMINI_API_KEY_STORAGE = "pharma_exam_gemini_api_key_v1";
+const GEMINI_MODEL_STORAGE = "pharma_exam_gemini_model_v1";
+const GEMINI_AUTO_STORAGE = "pharma_exam_gemini_auto_v1";
+const DEFAULT_GEMINI_MODEL = "gemini-3.6-flash";
 const MOCK_DRAFT_KEY = "pharma_exam_mock_draft_v1";
 
 const STORAGE_KEY = "pharma_exam_studio_v1";
@@ -73,6 +77,18 @@ const state = {
     cdTimerHandle: null,
     pdfVisible: false,
     lastWrongQuestions: [],
+    resultFilter: "all",
+  },
+
+  // 模試の間違いまとめて学び直しモード（全問クリアまでループ）
+  relearn: {
+    active: false,
+    round: 1,
+    sourceTitle: "",
+    isCbt: false,
+    questions: [],
+    clearedIds: new Set(),
+    stillWrongIds: new Set(),
   },
 
   // CBT対策（ゾーン別過去問選択）
@@ -184,6 +200,7 @@ function buildSyncableProgressPayload() {
     mockHistory: (state.progress.mockHistory || []).slice(0, 30),
     flashMastery: state.progress.flashMastery || {},
     lawMastered: state.progress.lawMastered || {},
+    aiExplains: state.progress.aiExplains || {},
   };
 }
 
@@ -198,7 +215,8 @@ function pushProgressToCloudNow() {
       Object.keys(payloadObj.daily).length > 0 ||
       payloadObj.mockHistory.length > 0 ||
       Object.keys(payloadObj.flashMastery).length > 0 ||
-      Object.keys(payloadObj.lawMastered).length > 0;
+      Object.keys(payloadObj.lawMastered).length > 0 ||
+      Object.keys(payloadObj.aiExplains).length > 0;
     if (!hasAnyData) return;
 
     const body = JSON.stringify({
@@ -312,6 +330,16 @@ function mergeProgressData(local, cloud) {
     }
   });
 
+  // 8. aiExplains: 生成済みAI解説を最新タイムスタンプ優先で統合
+  const mergedAiExplains = { ...(cloud.aiExplains || {}) };
+  Object.entries(local.aiExplains || {}).forEach(([qid, lVal]) => {
+    const cVal = mergedAiExplains[qid];
+    if (!cVal || (lVal.ts || 0) > (cVal.ts || 0)) {
+      mergedAiExplains[qid] = lVal;
+      localHadNewer = true;
+    }
+  });
+
   return {
     merged: {
       ...local,
@@ -322,6 +350,7 @@ function mergeProgressData(local, cloud) {
       mockHistory: mergedMockHistory,
       flashMastery: mergedFlashMastery,
       lawMastered: mergedLawMastered,
+      aiExplains: mergedAiExplains,
     },
     localHadNewer,
   };
@@ -493,6 +522,7 @@ async function init() {
   bindNavigation();
   bindExamControls();
   bindMockControls();
+  bindAiSettingModalControls();
   bindLawControls();
   bindOxControls();
   bindCompareControls();
@@ -742,6 +772,8 @@ function bindExamControls() {
 }
 
 async function applyExamFilter() {
+  state.relearn.active = false;
+  renderRelearnBar();
   const fExam = document.getElementById("fExam").value;
   const fSection = document.getElementById("fSection").value;
   const fSubject = document.getElementById("fSubject").value;
@@ -1012,7 +1044,7 @@ function submitCurrentAnswer() {
       : `❌ <strong>不正解</strong>　<strong>公式正答番号：${official.join("・")}</strong>（緑色の選択肢が正解です）${q.note ? `<br><small>${q.note}</small>` : ""}`) +
     kinkiWarnHtml +
     buildExplainHelperHtml(q, official);
-  bindExplainHelperButtons(box, q, official);
+  bindExplainHelperButtons(box, q, official, chosen, isCorrect);
 
   // 進捗保存＆裏ログ送信
   state.progress.answers[q.id] = {
@@ -1022,6 +1054,18 @@ function submitCurrentAnswer() {
     ts: Date.now(),
   };
   recordActivity("answer", q.id, q.subject, isCorrect);
+
+  // 模試の間違い学び直しモード中ならクリア進捗を更新
+  if (state.relearn.active) {
+    if (isCorrect) {
+      state.relearn.clearedIds.add(q.id);
+      state.relearn.stillWrongIds.delete(q.id);
+    } else {
+      state.relearn.stillWrongIds.add(q.id);
+      state.relearn.clearedIds.delete(q.id);
+    }
+    renderRelearnBar();
+  }
 }
 
 function revealCurrentAnswerOnly() {
@@ -1040,7 +1084,7 @@ function revealCurrentAnswerOnly() {
       ? `ℹ️ <strong>${q.note || "採点除外・解なし"}</strong>`
       : `📖 <strong>公式正答：${official.join("・")}</strong>${q.note ? `<br><small>${q.note}</small>` : ""}`) +
     buildExplainHelperHtml(q, official);
-  bindExplainHelperButtons(box, q, official);
+  bindExplainHelperButtons(box, q, official, [], null);
 }
 
 function buildExplainHelperHtml(q, official) {
@@ -1050,27 +1094,67 @@ function buildExplainHelperHtml(q, official) {
     ? `<button type="button" class="btn btn-secondary btn-sm js-jump-law">⚖️ 関連する最新条文を確認</button>`
     : "";
   return `
+    <div class="js-ai-explain-slot"></div>
     <div style="margin-top:10px; padding-top:10px; border-top:1px dashed rgba(0,0,0,0.15); display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-      <a href="${searchUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm" style="text-decoration:none;">
-        🔍 詳しい解説を見る（解説サイト検索）
+      <button type="button" class="btn btn-primary btn-sm js-gen-ai-explain" style="background:linear-gradient(90deg,#6366f1,#4f46e5); border-color:#4f46e5;">
+        ✨ AI解説を生成（Gemini）
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm js-open-ai-setting">
+        ⚙️ AI設定
+      </button>
+      <a href="${searchUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" style="text-decoration:none;">
+        🔍 解説サイト検索
       </a>
       <button type="button" class="btn btn-secondary btn-sm js-copy-ai-prompt">
-        🤖 AI解説用の質問をコピー
+        🤖 AI質問コピー
       </button>
       ${lawJumpBtn}
     </div>
   `;
 }
 
-function bindExplainHelperButtons(container, q, official) {
+function bindExplainHelperButtons(container, q, official, chosen = [], isCorrect = null) {
+  const slot = container.querySelector(".js-ai-explain-slot");
+  const genBtn = container.querySelector(".js-gen-ai-explain");
+  const setBtn = container.querySelector(".js-open-ai-setting");
+
+  if (setBtn) {
+    setBtn.addEventListener("click", () => openAiSettingModal());
+  }
+
+  const runGen = (forceRegen = false) => {
+    if (!getGeminiApiKey()) {
+      openAiSettingModal(() => {
+        if (getGeminiApiKey()) {
+          runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen });
+        }
+      });
+      return;
+    }
+    runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen });
+  };
+
+  if (genBtn) {
+    genBtn.addEventListener("click", () => runGen(true));
+  }
+
+  // 保存済み解説があれば即表示、未保存でも誤答時自動生成ON＋キー設定済なら自動生成
+  const cached = state.progress.aiExplains?.[q.id];
+  if (cached && cached.text) {
+    renderSavedAiExplainInSlot(slot, q, official, chosen, cached);
+    if (genBtn) genBtn.textContent = "🔄 AI解説を再生成";
+  } else if (getGeminiApiKey() && isGeminiAutoOnWrong() && (isCorrect === false || state.relearn.active)) {
+    runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen: false });
+  }
+
   const copyBtn = container.querySelector(".js-copy-ai-prompt");
   if (copyBtn) {
     copyBtn.addEventListener("click", async () => {
       const promptText = `日本の薬剤師国家試験の先生として、以下の過去問をわかりやすく解説してください。\n・正解（${official.join("・")}）がなぜ正しいか\n・他の選択肢がなぜ誤りか\n・試験で覚えるべき重要ポイント\n\n【第${q.exam}回 問${q.q_no}（${q.subject}）】\n${q.text || q.snippet}`;
       try {
         await navigator.clipboard.writeText(promptText);
-        copyBtn.textContent = "✅ コピーしました！（AIに貼り付けOK）";
-        setTimeout(() => (copyBtn.textContent = "🤖 AI解説用の質問をコピー"), 2500);
+        copyBtn.textContent = "✅ コピーしました！";
+        setTimeout(() => (copyBtn.textContent = "🤖 AI質問コピー"), 2500);
       } catch (_) {
         prompt("以下をコピーしてAIに貼り付けてください：", promptText);
       }
@@ -1087,6 +1171,317 @@ function bindExplainHelperButtons(container, q, official) {
       switchView("law");
       renderLawView();
     });
+  }
+}
+
+// =========================================================================
+// Gemini API AI解説（設定・マルチモーダル解説生成・キャッシュ保存）
+// =========================================================================
+let aiSettingAfterSaveCallback = null;
+
+function getGeminiApiKey() {
+  try {
+    return (localStorage.getItem(GEMINI_API_KEY_STORAGE) || "").trim();
+  } catch (_) {
+    return "";
+  }
+}
+
+function getGeminiModel() {
+  try {
+    return localStorage.getItem(GEMINI_MODEL_STORAGE) || DEFAULT_GEMINI_MODEL;
+  } catch (_) {
+    return DEFAULT_GEMINI_MODEL;
+  }
+}
+
+function isGeminiAutoOnWrong() {
+  try {
+    const v = localStorage.getItem(GEMINI_AUTO_STORAGE);
+    return v === null ? true : v === "1";
+  } catch (_) {
+    return true;
+  }
+}
+
+function openAiSettingModal(afterSaveCb = null) {
+  aiSettingAfterSaveCallback = typeof afterSaveCb === "function" ? afterSaveCb : null;
+  const modal = document.getElementById("aiSettingModal");
+  if (!modal) return;
+  const keyInput = document.getElementById("aiApiKeyInput");
+  const modelSel = document.getElementById("aiModelSelect");
+  const autoChk = document.getElementById("aiAutoOnWrong");
+  const statusEl = document.getElementById("aiSettingStatus");
+  if (keyInput) {
+    keyInput.type = "password";
+    keyInput.value = getGeminiApiKey();
+  }
+  if (modelSel) modelSel.value = getGeminiModel();
+  if (autoChk) autoChk.checked = isGeminiAutoOnWrong();
+  if (statusEl) statusEl.style.display = "none";
+  modal.classList.add("open");
+}
+
+function bindAiSettingModalControls() {
+  const modal = document.getElementById("aiSettingModal");
+  if (!modal) return;
+  document.getElementById("btnCloseAiSetting")?.addEventListener("click", () => {
+    modal.classList.remove("open");
+  });
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.classList.remove("open");
+  });
+  document.getElementById("btnRelearnAiSettings")?.addEventListener("click", () => openAiSettingModal());
+  document.getElementById("btnToggleAiKeyVis")?.addEventListener("click", () => {
+    const inp = document.getElementById("aiApiKeyInput");
+    const btn = document.getElementById("btnToggleAiKeyVis");
+    if (!inp) return;
+    const nextText = inp.type === "password";
+    inp.type = nextText ? "text" : "password";
+    if (btn) btn.textContent = nextText ? "🙈 隠す" : "👁 表示";
+  });
+  document.getElementById("btnSaveAiSetting")?.addEventListener("click", () => {
+    const key = (document.getElementById("aiApiKeyInput")?.value || "").trim();
+    const model = document.getElementById("aiModelSelect")?.value || DEFAULT_GEMINI_MODEL;
+    const autoOn = Boolean(document.getElementById("aiAutoOnWrong")?.checked);
+    try {
+      if (key) localStorage.setItem(GEMINI_API_KEY_STORAGE, key);
+      else localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+      localStorage.setItem(GEMINI_MODEL_STORAGE, model);
+      localStorage.setItem(GEMINI_AUTO_STORAGE, autoOn ? "1" : "0");
+    } catch (_) {}
+    const statusEl = document.getElementById("aiSettingStatus");
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.color = "#065f46";
+      statusEl.textContent = key
+        ? "✅ 設定を保存しました！（この端末のブラウザ内に安全に保存済）"
+        : "✅ 設定を保存しました（APIキーは未設定です）";
+    }
+    const cb = aiSettingAfterSaveCallback;
+    aiSettingAfterSaveCallback = null;
+    setTimeout(() => {
+      modal.classList.remove("open");
+      if (cb) cb();
+    }, 450);
+  });
+  document.getElementById("btnClearAiKey")?.addEventListener("click", () => {
+    try {
+      localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+    } catch (_) {}
+    const inp = document.getElementById("aiApiKeyInput");
+    if (inp) inp.value = "";
+    const statusEl = document.getElementById("aiSettingStatus");
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.color = "#b45309";
+      statusEl.textContent = "🗑 保存されていたAPIキーを削除しました。";
+    }
+  });
+}
+
+function formatAiMarkdownToHtml(rawText) {
+  const safe = escapeHtml(String(rawText || "").trim());
+  const lines = safe.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+
+  const closeList = () => {
+    if (inList) {
+      out.push("</ul>");
+      inList = false;
+    }
+  };
+  const inlineFmt = (s) =>
+    s
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+
+  lines.forEach((line) => {
+    const t = line.trim();
+    if (!t) {
+      closeList();
+      return;
+    }
+    const hMatch = t.match(/^#{1,4}\s+(.+)$/);
+    if (hMatch) {
+      closeList();
+      out.push(`<h4>${inlineFmt(hMatch[1])}</h4>`);
+      return;
+    }
+    const liMatch = t.match(/^[-*・•]\s+(.+)$/);
+    if (liMatch) {
+      if (!inList) {
+        out.push("<ul>");
+        inList = true;
+      }
+      out.push(`<li>${inlineFmt(liMatch[1])}</li>`);
+      return;
+    }
+    closeList();
+    out.push(`<p style="margin:4px 0 6px;">${inlineFmt(t)}</p>`);
+  });
+  closeList();
+  return out.join("");
+}
+
+async function fetchImageAsInlinePart(relPath) {
+  try {
+    const resp = await fetch(`./${relPath}`);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const base64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : "");
+      };
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    if (!base64) return null;
+    return {
+      inlineData: {
+        mimeType: blob.type || "image/jpeg",
+        data: base64,
+      },
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+function renderSavedAiExplainInSlot(slot, q, official, chosen, entry) {
+  if (!slot) return;
+  const modelTag = entry.model ? `（${escapeHtml(entry.model)}）` : "";
+  slot.innerHTML = `
+    <div class="ai-explain-box">
+      <div class="ai-explain-header">
+        <span class="ai-explain-title">✨ AI解説${modelTag}（保存済）</span>
+        <button type="button" class="btn btn-secondary btn-sm js-ai-regen-inline" style="font-size:11.5px; padding:3px 9px;">🔄 再生成</button>
+      </div>
+      <div class="ai-explain-body">${formatAiMarkdownToHtml(entry.text)}</div>
+    </div>
+  `;
+  slot.querySelector(".js-ai-regen-inline")?.addEventListener("click", () => {
+    runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen: true });
+  });
+}
+
+async function runGeminiExplainIntoSlot(slot, q, official, chosen = [], { forceRegen = false } = {}) {
+  if (!slot) return;
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) {
+    openAiSettingModal(() => {
+      if (getGeminiApiKey()) runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen });
+    });
+    return;
+  }
+  if (!forceRegen && state.progress.aiExplains?.[q.id]?.text) {
+    renderSavedAiExplainInSlot(slot, q, official, chosen, state.progress.aiExplains[q.id]);
+    return;
+  }
+
+  const model = getGeminiModel();
+  slot.innerHTML = `
+    <div class="ai-explain-box">
+      <div class="ai-explain-loading">
+        <div class="ai-spinner"></div>
+        <span>✨ Gemini（${escapeHtml(model)}）が解説を作成中です…（画像・選択肢も解析中）</span>
+      </div>
+    </div>
+  `;
+
+  try {
+    const chosenNote =
+      Array.isArray(chosen) && chosen.length > 0
+        ? `学習者が選んだ番号：${chosen.join("・")}`
+        : "学習者が選んだ番号：未選択（答えを確認）";
+    const promptText = [
+      "あなたは日本の薬剤師国家試験・薬学共用試験CBTの優秀な講師です。",
+      "薬学部生が一発で理解して次は確実に正解できるよう、以下の過去問をわかりやすく簡潔に解説してください。",
+      "",
+      `【問題情報】第${q.exam}回 問${q.q_no}（区分：${q.section} ／ 科目：${q.subject}）`,
+      `【公式正答番号】${official.join("・") || "公式発表により採点除外"}`,
+      `【${chosenNote}】`,
+      "",
+      "【問題テキスト（補助・図表がある場合は添付画像も参照）】",
+      q.text || q.snippet || "(画像問題)",
+      "",
+      "【出力形式（必ず以下の見出しで簡潔にまとめること）】",
+      "### 🎯 正解の理由",
+      "### ❌ 誤答のポイント（学習者が選んだ番号が間違いの場合はその理由を具体的に）",
+      "### 📋 各選択肢の○×チェック",
+      "### 💡 試験で覚えるコツ・ひっかけ注意",
+    ].join("\n");
+
+    const parts = [{ text: promptText }];
+    // 問題画像（最大2枚：リード文＋本体）をマルチモーダル入力として添付
+    const imgs = (q.images || []).slice(0, 2);
+    for (const rel of imgs) {
+      const imgPart = await fetchImageAsInlinePart(rel);
+      if (imgPart) parts.push(imgPart);
+    }
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const resp = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts }],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 1600,
+        },
+      }),
+    });
+
+    if (!resp.ok) {
+      let errMsg = `HTTP ${resp.status}`;
+      try {
+        const errJson = await resp.json();
+        if (errJson?.error?.message) errMsg += `: ${errJson.error.message}`;
+      } catch (_) {}
+      throw new Error(errMsg);
+    }
+
+    const json = await resp.json();
+    const outText = (json?.candidates?.[0]?.content?.parts || [])
+      .map((p) => p.text || "")
+      .join("\n")
+      .trim();
+    if (!outText) {
+      throw new Error("AIから解説テキストが返されませんでした。");
+    }
+
+    if (!state.progress.aiExplains) state.progress.aiExplains = {};
+    const entry = { text: outText, model, ts: Date.now() };
+    state.progress.aiExplains[q.id] = entry;
+    saveProgress();
+
+    renderSavedAiExplainInSlot(slot, q, official, chosen, entry);
+  } catch (err) {
+    slot.innerHTML = `
+      <div class="ai-explain-box">
+        <div class="ai-explain-error">
+          <strong>⚠️ AI解説の生成に失敗しました</strong><br />
+          ${escapeHtml(err?.message || String(err))}<br />
+          <small>APIキーが正しいか、モデルが利用可能か「⚙️ AI設定」からご確認ください。</small>
+        </div>
+        <div style="margin-top:8px; display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm js-ai-retry">🔄 もう一度試す</button>
+          <button type="button" class="btn btn-secondary btn-sm js-ai-open-set">⚙️ AI設定を開く</button>
+        </div>
+      </div>
+    `;
+    slot.querySelector(".js-ai-retry")?.addEventListener("click", () => {
+      runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen: true });
+    });
+    slot.querySelector(".js-ai-open-set")?.addEventListener("click", () => openAiSettingModal());
   }
 }
 
@@ -3502,6 +3897,7 @@ function bindMockControls() {
 
   document.getElementById("btnMockBackToSetup").addEventListener("click", () => {
     state.hasMockResult = false;
+    state.relearn.active = false;
     document.getElementById("mockResultPanel").style.display = "none";
     document.getElementById("mockSetupPanel").style.display = "block";
     renderMockHistory();
@@ -3509,17 +3905,42 @@ function bindMockControls() {
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
 
-  document.getElementById("btnMockReviewWrong").addEventListener("click", () => {
-    if (!state.mock.lastWrongQuestions.length) {
-      alert("間違えた問題はありません！満点おめでとうございます🎉");
-      return;
-    }
-    state.filteredQuestions = [...state.mock.lastWrongQuestions];
-    state.currentIndex = 0;
-    document.getElementById("examMatchCount").textContent = `模試で間違えた ${state.filteredQuestions.length} 問を復習中`;
-    switchExamSubMode("practice");
-    renderCurrentQuestion();
+  document.getElementById("btnMockBackToCbt")?.addEventListener("click", () => {
+    state.hasMockResult = false;
+    state.relearn.active = false;
+    document.getElementById("mockResultPanel").style.display = "none";
+    document.getElementById("mockSetupPanel").style.display = "block";
+    switchExamSubMode("cbt");
+    refreshCbtQuestionList();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   });
+
+  document.getElementById("btnMockReviewWrong").addEventListener("click", () => {
+    startMockWrongRelearn(state.mock.lastWrongQuestions, 1, state.mock.title, state.mock.isCbt);
+  });
+
+  document.getElementById("btnMockRevengeFooter")?.addEventListener("click", () => {
+    startMockRevengeTest(state.mock.lastWrongQuestions);
+  });
+
+  document.getElementById("btnMockFilterAll")?.addEventListener("click", () => {
+    applyMockResultTableFilter("all");
+  });
+  document.getElementById("btnMockFilterWrong")?.addEventListener("click", () => {
+    applyMockResultTableFilter("wrong");
+  });
+
+  const backToResultFn = () => {
+    state.relearn.active = false;
+    renderRelearnBar();
+    switchView("exam");
+    switchExamSubMode("mock");
+    document.getElementById("mockSetupPanel").style.display = "none";
+    document.getElementById("mockRunPanel").style.display = "none";
+    document.getElementById("mockResultPanel").style.display = "block";
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  document.getElementById("btnRelearnBackToResult")?.addEventListener("click", backToResultFn);
 
   // 戻りバー・途中再開バナーのボタン
   document.getElementById("btnReturnToActiveMock").addEventListener("click", () => {
@@ -3527,14 +3948,7 @@ function bindMockControls() {
     switchExamSubMode("mock");
   });
 
-  document.getElementById("btnBackToMockResult").addEventListener("click", () => {
-    switchView("exam");
-    switchExamSubMode("mock");
-    document.getElementById("mockSetupPanel").style.display = "none";
-    document.getElementById("mockRunPanel").style.display = "none";
-    document.getElementById("mockResultPanel").style.display = "block";
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  });
+  document.getElementById("btnBackToMockResult").addEventListener("click", backToResultFn);
 
   document.getElementById("btnResumeMockDraft").addEventListener("click", () => resumeMockFromDraft());
   document.getElementById("btnDiscardMockDraft").addEventListener("click", () => {
@@ -3802,9 +4216,140 @@ function updateMockReturnBanners() {
   }
   const resBar = document.getElementById("mockResultReturnBar");
   if (resBar) {
-    const showRes = !state.mock.active && state.hasMockResult && state.examMode === "practice";
+    const showRes = !state.mock.active && state.hasMockResult && state.examMode === "practice" && !state.relearn.active;
     resBar.classList.toggle("open", showRes);
   }
+  renderRelearnBar();
+}
+
+function startMockWrongRelearn(questions, round = 1, sourceTitle = "", isCbt = false) {
+  if (!questions || !questions.length) {
+    alert("間違えた問題はありません！満点おめでとうございます🎉");
+    return;
+  }
+  state.relearn.active = true;
+  state.relearn.round = round;
+  state.relearn.sourceTitle = sourceTitle || state.mock.title || "模試";
+  state.relearn.isCbt = Boolean(isCbt);
+  state.relearn.questions = [...questions];
+  state.relearn.clearedIds = new Set();
+  state.relearn.stillWrongIds = new Set();
+  state.fromCbtPractice = false;
+
+  state.filteredQuestions = [...questions];
+  state.currentIndex = 0;
+  document.getElementById("examMatchCount").textContent = `🔥 間違い学び直し（第${round}周目・全${questions.length}問）`;
+  switchExamSubMode("practice");
+  renderRelearnBar();
+  renderCurrentQuestion();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+async function startMockRevengeTest(questions) {
+  if (!questions || !questions.length) {
+    alert("間違えた問題はありません！満点おめでとうございます🎉");
+    return;
+  }
+  state.relearn.active = false;
+  const list = [...questions];
+  const limitMin = Math.max(5, Math.ceil(list.length * 1.2));
+  const baseTitle = state.mock.isCbt ? "💻 CBTリベンジ模試" : "🔁 リベンジ模試";
+  await startMockByConfig({
+    title: `${baseTitle}（間違い${list.length}問解き直し）`,
+    exam: "all",
+    section: "all",
+    subject: "all",
+    count: list.length,
+    limitMin,
+    shuffleOrder: false,
+    isHissuFull: false,
+    isCbt: Boolean(state.mock.isCbt),
+    customQuestions: list,
+  });
+}
+
+function renderRelearnBar() {
+  const bar = document.getElementById("relearnBar");
+  if (!bar) return;
+  if (!state.relearn.active || state.examMode !== "practice") {
+    bar.style.display = "none";
+    return;
+  }
+  bar.style.display = "block";
+  const total = state.relearn.questions.length;
+  const cleared = state.relearn.clearedIds.size;
+  const stillWrong = state.relearn.stillWrongIds.size;
+  const remaining = Math.max(0, total - cleared - stillWrong);
+
+  const titleEl = document.getElementById("relearnBarTitle");
+  if (titleEl) {
+    titleEl.textContent = `🔥 間違いまとめて学び直し（第${state.relearn.round}周目・全${total}問）`;
+  }
+  const statsEl = document.getElementById("relearnStatsRow");
+  if (statsEl) {
+    statsEl.innerHTML = `
+      <span class="relearn-pill ok">✅ クリア ${cleared} / ${total}問</span>
+      <span class="relearn-pill ng">❌ まだ間違い ${stillWrong}問</span>
+      <span class="relearn-pill">📝 未回答 ${remaining}問</span>
+    `;
+  }
+
+  const doneBox = document.getElementById("relearnRoundDoneBox");
+  if (!doneBox) return;
+  if (total > 0 && remaining === 0) {
+    doneBox.style.display = "block";
+    if (stillWrong === 0) {
+      doneBox.className = "relearn-round-done";
+      doneBox.innerHTML = `
+        <div style="font-size:15px; font-weight:900; margin-bottom:6px;">🎉 完璧！間違えた ${total} 問をすべてクリアしました！！</div>
+        <div style="font-size:12.5px; margin-bottom:10px;">この勢いで忘れないうちに記憶を定着させましょう。</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btnRelearnDoneToResult">← 採点結果に戻る</button>
+          <button type="button" class="btn btn-accent btn-sm" id="btnRelearnDoneRevengeAll">⏱ この${total}問でリベンジ模試を受ける</button>
+        </div>
+      `;
+      document.getElementById("btnRelearnDoneToResult")?.addEventListener("click", () => {
+        document.getElementById("btnRelearnBackToResult")?.click();
+      });
+      document.getElementById("btnRelearnDoneRevengeAll")?.addEventListener("click", () => {
+        startMockRevengeTest(state.relearn.questions);
+      });
+    } else {
+      const nextWrongQs = state.relearn.questions.filter((q) => state.relearn.stillWrongIds.has(q.id));
+      doneBox.className = "relearn-round-done has-more";
+      doneBox.innerHTML = `
+        <div style="font-size:15px; font-weight:900; margin-bottom:6px;">💪 第${state.relearn.round}周目終了！（${cleared}問クリア ／ まだ間違い ${stillWrong}問）</div>
+        <div style="font-size:12.5px; margin-bottom:10px;">まだ間違えた ${stillWrong} 問だけをもう1周して、全問クリアを目指しましょう！</div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <button type="button" class="btn btn-primary btn-sm" id="btnRelearnNextRound">🔁 残りの${stillWrong}問だけ第${state.relearn.round + 1}周目を始める</button>
+          <button type="button" class="btn btn-accent btn-sm" id="btnRelearnNextRevenge">⏱ 残りの${stillWrong}問でリベンジ模試</button>
+        </div>
+      `;
+      document.getElementById("btnRelearnNextRound")?.addEventListener("click", () => {
+        startMockWrongRelearn(nextWrongQs, state.relearn.round + 1, state.relearn.sourceTitle, state.relearn.isCbt);
+      });
+      document.getElementById("btnRelearnNextRevenge")?.addEventListener("click", () => {
+        startMockRevengeTest(nextWrongQs);
+      });
+    }
+  } else {
+    doneBox.style.display = "none";
+  }
+}
+
+function applyMockResultTableFilter(mode) {
+  state.mock.resultFilter = mode === "wrong" ? "wrong" : "all";
+  const btnAll = document.getElementById("btnMockFilterAll");
+  const btnWrong = document.getElementById("btnMockFilterWrong");
+  if (btnAll) btnAll.className = state.mock.resultFilter === "all" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+  if (btnWrong) btnWrong.className = state.mock.resultFilter === "wrong" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+  document.querySelectorAll("#mockResultTable tbody tr").forEach((tr) => {
+    if (state.mock.resultFilter === "wrong") {
+      tr.style.display = tr.dataset.result === "ng" ? "" : "none";
+    } else {
+      tr.style.display = "";
+    }
+  });
 }
 
 async function resumeMockFromDraft() {
@@ -4397,7 +4942,7 @@ function finishMockExam(timeUp) {
         : `<span style="color:#dc2626; font-weight:800;">❌ 不正解</span>`;
 
     rowsHtml.push(`
-      <tr class="${isKinkiQ && !isCorrect ? "kinki-row-ng" : ""}">
+      <tr data-result="${isCorrect ? "ok" : "ng"}" class="${isKinkiQ && !isCorrect ? "kinki-row-ng" : ""}">
         <td>${idx + 1}</td>
         <td><strong>第${q.exam}回 問${q.q_no}</strong>${kinkiTag}</td>
         <td>${escapeHtml(q.subject)}</td>
@@ -4575,10 +5120,66 @@ function finishMockExam(timeUp) {
     subjEl.appendChild(row);
   });
 
+  // 採点直後の目立つ「間違いまとめて学び直し」カードを描画
+  const relearnCard = document.getElementById("mockRelearnCard");
+  if (relearnCard) {
+    relearnCard.style.display = "block";
+    if (wrongList.length > 0) {
+      relearnCard.className = "mock-relearn-card";
+      relearnCard.innerHTML = `
+        <div class="mock-relearn-title">🔥 間違えた・未解答の ${wrongList.length} 問をまとめて学び直し！</div>
+        <div class="mock-relearn-desc">
+          答え合わせが終わった今が記憶定着のベストタイミングです。1問ずつ解説付きで全問クリアするまで解き直すか、間違えた問題だけの再テスト（リベンジ模試）に挑戦できます。
+        </div>
+        <div class="mock-relearn-actions">
+          <button type="button" class="btn btn-primary" id="btnTopRelearnLoop">🔁 間違えた${wrongList.length}問を1問ずつ学び直し（全問クリアまで）</button>
+          <button type="button" class="btn btn-accent" id="btnTopRevengeTest">⏱ 間違えた${wrongList.length}問だけでリベンジ模試</button>
+        </div>
+      `;
+      document.getElementById("btnTopRelearnLoop")?.addEventListener("click", () => {
+        startMockWrongRelearn(wrongList, 1, state.mock.title, isCbt);
+      });
+      document.getElementById("btnTopRevengeTest")?.addEventListener("click", () => {
+        startMockRevengeTest(wrongList);
+      });
+    } else {
+      relearnCard.className = "mock-relearn-card perfect";
+      relearnCard.innerHTML = `
+        <div class="mock-relearn-title">🏆 全問正解！パーフェクト達成です！</div>
+        <div class="mock-relearn-desc" style="color:#065f46; margin-bottom:0;">
+          間違えた問題は0問でした！素晴らしい実力です🎉
+        </div>
+      `;
+    }
+  }
+
+  // 下部ボタンとフィルタボタンの件数・表示制御
+  const btnRevFooter = document.getElementById("btnMockReviewWrong");
+  const btnRevengeFooter = document.getElementById("btnMockRevengeFooter");
+  const btnBackCbt = document.getElementById("btnMockBackToCbt");
+  if (btnRevFooter) {
+    btnRevFooter.style.display = wrongList.length > 0 ? "inline-flex" : "none";
+    btnRevFooter.textContent = `🔁 間違えた${wrongList.length}問を1問ずつ学び直し`;
+  }
+  if (btnRevengeFooter) {
+    btnRevengeFooter.style.display = wrongList.length > 0 ? "inline-flex" : "none";
+    btnRevengeFooter.textContent = `⏱ 間違えた${wrongList.length}問だけでリベンジ模試`;
+  }
+  if (btnBackCbt) {
+    btnBackCbt.style.display = isCbt ? "inline-flex" : "none";
+  }
+
+  const btnFAll = document.getElementById("btnMockFilterAll");
+  const btnFWrong = document.getElementById("btnMockFilterWrong");
+  if (btnFAll) btnFAll.textContent = `すべて表示（${state.mock.questions.length}問）`;
+  if (btnFWrong) btnFWrong.textContent = `❌ 間違い・未解答のみ（${wrongList.length}問）`;
+
   const tbody = document.querySelector("#mockResultTable tbody");
   tbody.innerHTML = rowsHtml.join("");
+  applyMockResultTableFilter("all");
   tbody.querySelectorAll(".js-mock-open-q").forEach((btn) => {
     btn.addEventListener("click", () => {
+      state.relearn.active = false;
       const idx = Number(btn.dataset.idx);
       state.filteredQuestions = [...state.mock.questions];
       state.currentIndex = idx;
