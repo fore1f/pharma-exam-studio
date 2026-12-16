@@ -190,7 +190,7 @@ function saveProgress(skipCloudPush = false) {
 }
 
 function buildSyncableProgressPayload() {
-  return {
+  const basePayload = {
     v: 2,
     updatedAt: Date.now(),
     answers: state.progress.answers || {},
@@ -200,8 +200,22 @@ function buildSyncableProgressPayload() {
     mockHistory: (state.progress.mockHistory || []).slice(0, 30),
     flashMastery: state.progress.flashMastery || {},
     lawMastered: state.progress.lawMastered || {},
-    aiExplains: state.progress.aiExplains || {},
+    aiExplains: {},
   };
+
+  // スプレッドシート同期枠（45,000文字×6列=270,000文字）を超えないよう、新しいAI解説を優先して安全上限(240,000文字)内に収める
+  const MAX_SYNC_CHARS = 240000;
+  const rawExplains = state.progress.aiExplains || {};
+  const entries = Object.entries(rawExplains).sort((a, b) => (b[1]?.ts || 0) - (a[1]?.ts || 0));
+  let currentLen = JSON.stringify(basePayload).length;
+  for (const [qid, val] of entries) {
+    if (!val || !val.text) continue;
+    const estAdd = JSON.stringify({ [qid]: val }).length + 4;
+    if (currentLen + estAdd > MAX_SYNC_CHARS) break;
+    basePayload.aiExplains[qid] = val;
+    currentLen += estAdd;
+  }
+  return basePayload;
 }
 
 function pushProgressToCloudNow() {
@@ -224,13 +238,17 @@ function pushProgressToCloudNow() {
       progressJson: JSON.stringify(payloadObj),
       deviceId: getDeviceLabel(),
     });
-    if (navigator.sendBeacon) {
-      navigator.sendBeacon(PARENT_WEBHOOK_URL, new Blob([body], { type: "text/plain;charset=utf-8" }));
-    } else {
+    const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
+    // sendBeacon / keepalive はブラウザ仕様で64KB上限があるため、55KB未満のみ使用し超過時は通常fetchで確実に送信
+    let sent = false;
+    if (blob.size < 55000 && navigator.sendBeacon) {
+      sent = navigator.sendBeacon(PARENT_WEBHOOK_URL, blob);
+    }
+    if (!sent) {
       fetch(PARENT_WEBHOOK_URL, {
         method: "POST",
         mode: "no-cors",
-        keepalive: true,
+        keepalive: blob.size < 55000,
         headers: { "Content-Type": "text/plain;charset=utf-8" },
         body,
       }).catch(() => {});
