@@ -570,7 +570,7 @@ async function init() {
 
 async function loadExamData(examNum) {
   if (state.examCache[examNum]) return state.examCache[examNum];
-  const resp = await fetch(`./data/exams/exam_${examNum}.json?v=20261205a`);
+  const resp = await fetch(`./data/exams/exam_${examNum}.json?v=20261216i`);
   if (!resp.ok) throw new Error(`exam_${examNum}.json load failed`);
   const data = await resp.json();
   state.examCache[examNum] = data.questions || [];
@@ -4049,6 +4049,9 @@ function bindMockControls() {
   document.getElementById("btnMockFilterWrong")?.addEventListener("click", () => {
     applyMockResultTableFilter("wrong");
   });
+  document.getElementById("btnMockCopyNotebookLm")?.addEventListener("click", async () => {
+    await copyMockWrongsForNotebookLm();
+  });
 
   const backToResultFn = () => {
     state.relearn.active = false;
@@ -4470,6 +4473,70 @@ function applyMockResultTableFilter(mode) {
       tr.style.display = "";
     }
   });
+}
+
+async function copyMockWrongsForNotebookLm() {
+  const wrongQs = state.mock.lastWrongQuestions || [];
+  if (!wrongQs.length) {
+    alert("間違えた問題はありません！全問正解おめでとうございます🎉");
+    return;
+  }
+  const wrongIdSet = new Set(wrongQs.map((q) => q.id));
+  const lines = [
+    `# 薬剤師国家試験・CBT 誤答まとめ（${state.mock.title || "模試"}）`,
+    `作成日：${todayKey()} ／ 間違い・未解答：${wrongQs.length}問（全${state.mock.questions.length}問中）`,
+    "",
+    "【NotebookLM・AIへの活用プロンプト】",
+    "以下は私が模試で間違えた・未解答だった薬剤師国家試験の過去問一覧です。",
+    "それぞれの問題について、①公式正答が正しい理由、②私が選んだ誤答が間違いの理由、③他の選択肢のポイント、④覚えやすいゴロ・ひっかけ注意点をわかりやすくまとめてください。",
+    "",
+    "---",
+  ];
+
+  let seq = 0;
+  state.mock.questions.forEach((q, idx) => {
+    if (!wrongIdSet.has(q.id)) return;
+    seq += 1;
+    const chosenSet = state.mock.answers[idx] || new Set();
+    const chosen = [...chosenSet].sort((a, b) => a - b);
+    const official = [...(q.answers || [])].sort((a, b) => a - b);
+    const chosenStr = chosen.length ? chosen.join("・") : "未解答";
+    const officialStr = official.length ? official.join("・") : "採点除外";
+    const bodyText = (q.text || q.snippet || "(画像問題)").trim();
+    const savedExplain = state.progress.aiExplains?.[q.id]?.text || "";
+    const savedMemo = state.progress.memos?.[q.id] || "";
+
+    lines.push("");
+    lines.push(`## ${seq}. 第${q.exam}回 問${q.q_no}（${q.section} ／ ${q.subject}）`);
+    lines.push(`- 自分の解答：${chosenStr} ／ 公式正答：${officialStr}`);
+    lines.push("");
+    lines.push(bodyText);
+    if (savedExplain) {
+      lines.push("");
+      lines.push("### 保存済みAI解説");
+      lines.push(savedExplain.trim());
+    }
+    if (savedMemo) {
+      lines.push("");
+      lines.push("### 自分用メモ");
+      lines.push(savedMemo.trim());
+    }
+    lines.push("");
+    lines.push("---");
+  });
+
+  const payload = lines.join("\n");
+  const btn = document.getElementById("btnMockCopyNotebookLm");
+  try {
+    await navigator.clipboard.writeText(payload);
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = `✅ ${wrongQs.length}問分コピー済！（NotebookLMに貼付OK）`;
+      setTimeout(() => (btn.textContent = orig), 3500);
+    }
+  } catch (_) {
+    prompt("以下をコピーしてNotebookLMに貼り付けてください：", payload);
+  }
 }
 
 async function resumeMockFromDraft() {
@@ -5291,8 +5358,13 @@ function finishMockExam(timeUp) {
 
   const btnFAll = document.getElementById("btnMockFilterAll");
   const btnFWrong = document.getElementById("btnMockFilterWrong");
+  const btnCopyNlm = document.getElementById("btnMockCopyNotebookLm");
   if (btnFAll) btnFAll.textContent = `すべて表示（${state.mock.questions.length}問）`;
   if (btnFWrong) btnFWrong.textContent = `❌ 間違い・未解答のみ（${wrongList.length}問）`;
+  if (btnCopyNlm) {
+    btnCopyNlm.style.display = wrongList.length > 0 ? "inline-flex" : "none";
+    btnCopyNlm.textContent = `📋 間違い${wrongList.length}問をコピー（NotebookLM用）`;
+  }
 
   const tbody = document.querySelector("#mockResultTable tbody");
   tbody.innerHTML = rowsHtml.join("");
