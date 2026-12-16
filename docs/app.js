@@ -1324,6 +1324,68 @@ function bindAiSettingModalControls() {
   });
 }
 
+function cleanLatexMathToReadableHtml(expr) {
+  let s = String(expr || "");
+  // 1. ギリシャ文字・数学記号・矢印を先に変換（\mu\text{g/mL} が \mug/mL になるのを防ぐ）
+  const repMap = [
+    [/\\rightarrow|\\to(?![a-zA-Z])/g, "→"],
+    [/\\leftarrow/g, "←"],
+    [/\\leftrightarrow|\\rightleftharpoons/g, "⇄"],
+    [/\\Rightarrow/g, "⇒"],
+    [/\\times/g, "×"],
+    [/\\cdot/g, "・"],
+    [/\\div/g, "÷"],
+    [/\\pm/g, "±"],
+    [/\\approx/g, "≒"],
+    [/\\neq|\\ne(?![a-zA-Z])/g, "≠"],
+    [/\\leq|\\le(?![a-zA-Z])/g, "≦"],
+    [/\\geq|\\ge(?![a-zA-Z])/g, "≧"],
+    [/\\infty/g, "∞"],
+    [/\\circ/g, "°"],
+    [/\\mu(?![a-zA-Z])/g, "μ"],
+    [/\\alpha(?![a-zA-Z])/g, "α"],
+    [/\\beta(?![a-zA-Z])/g, "β"],
+    [/\\gamma(?![a-zA-Z])/g, "γ"],
+    [/\\delta(?![a-zA-Z])/g, "δ"],
+    [/\\Delta(?![a-zA-Z])/g, "Δ"],
+    [/\\lambda(?![a-zA-Z])/g, "λ"],
+    [/\\sigma(?![a-zA-Z])/g, "σ"],
+    [/\\pi(?![a-zA-Z])/g, "π"],
+    [/\\ln(?![a-zA-Z])/g, "ln"],
+    [/\\log(?![a-zA-Z])/g, "log"],
+    [/\\exp(?![a-zA-Z])/g, "exp"],
+    [/\\[,;:! ]/g, " "],
+    [/\\left|\\right/g, ""],
+  ];
+  repMap.forEach(([re, to]) => {
+    s = s.replace(re, to);
+  });
+
+  // 2. \text{...} / \mathrm{...} を中身へ展開
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\(?:text|mathrm|rm|operatorname)\{([^{}]+)\}/g, "$1");
+  }
+  // 3. 上付き・下付き（波括弧あり）をHTMLタグ化
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\^\{([^{}]+)\}/g, "<sup>$1</sup>");
+    s = s.replace(/_\{([^{}]+)\}/g, "<sub>$1</sub>");
+  }
+  // 4. \frac{A}{B} と \sqrt{A} と \mathbf{A} を展開
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/\\frac\{([^{}]+)\}\{([^{}]+)\}/g, "($1) / ($2)");
+    s = s.replace(/\\sqrt\{([^{}]+)\}/g, "√($1)");
+    s = s.replace(/\\mathbf\{([^{}]+)\}/g, "<strong>$1</strong>");
+  }
+
+  // 5. 1文字の上付き・下付き（例：k_e, h^-1）
+  s = s.replace(/\^([0-9+-]+)/g, "<sup>$1</sup>");
+  s = s.replace(/_([a-zA-Z0-9])/g, "<sub>$1</sub>");
+
+  // 残った不要な波括弧やバックスラッシュを整理
+  s = s.replace(/[{}]/g, "").replace(/\s{2,}/g, " ").trim();
+  return s;
+}
+
 function formatAiMarkdownToHtml(rawText) {
   const safe = escapeHtml(String(rawText || "").trim());
   const lines = safe.split(/\r?\n/);
@@ -1336,10 +1398,18 @@ function formatAiMarkdownToHtml(rawText) {
       inList = false;
     }
   };
-  const inlineFmt = (s) =>
-    s
+  const inlineFmt = (s) => {
+    // $$...$$ および $...$ のLaTeX数式・単位を読みやすく変換
+    let t = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, inner) => cleanLatexMathToReadableHtml(inner));
+    t = t.replace(/\$([^$\n]+?)\$/g, (_, inner) => cleanLatexMathToReadableHtml(inner));
+    // $ なしの裸の LaTeX コマンド（\mu, \rightarrow 等）が混ざった場合も軽く救済
+    if (/\\(?:mu|text|frac|rightarrow|div|times|approx|alpha|beta|gamma|mathbf)/.test(t)) {
+      t = cleanLatexMathToReadableHtml(t);
+    }
+    return t
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/`([^`]+)`/g, "<code>$1</code>");
+  };
 
   lines.forEach((line) => {
     const t = line.trim();
@@ -1453,7 +1523,11 @@ async function runGeminiExplainIntoSlot(slot, q, official, chosen = [], { forceR
       "【問題テキスト（補助・図表がある場合は添付画像も参照）】",
       q.text || q.snippet || "(画像問題)",
       "",
-      "【出力形式（必ず以下の見出しで簡潔にまとめること）】",
+      "【重要ルール】",
+      "・数式や単位にLaTeX記法（$...$、\\frac、\\text、\\mu、\\rightarrow など）は絶対に使わないこと。",
+      "・必ず通常の日本語・記号（例：40 μg/mL、t1/2、0.69 ÷ 2 ≒ 0.35 h⁻¹、40 → 20 → 10 → 5）で書くこと。",
+      "",
+      "【出力形式（必ず以下の見出しで簡潔に最後まで完結させること）】",
       "### 🎯 正解の理由",
       "### ❌ 誤答のポイント（学習者が選んだ番号が間違いの場合はその理由を具体的に）",
       "### 📋 各選択肢の○×チェック",
@@ -1479,7 +1553,7 @@ async function runGeminiExplainIntoSlot(slot, q, official, chosen = [], { forceR
         contents: [{ role: "user", parts }],
         generationConfig: {
           temperature: 0.3,
-          maxOutputTokens: 1600,
+          maxOutputTokens: 4096,
         },
       }),
     });
