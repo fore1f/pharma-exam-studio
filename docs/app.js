@@ -1097,7 +1097,10 @@ function buildExplainHelperHtml(q, official) {
     <div class="js-ai-explain-slot"></div>
     <div style="margin-top:10px; padding-top:10px; border-top:1px dashed rgba(0,0,0,0.15); display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
       <button type="button" class="btn btn-primary btn-sm js-gen-ai-explain" style="background:linear-gradient(90deg,#6366f1,#4f46e5); border-color:#4f46e5;">
-        ✨ AI解説を生成（Gemini）
+        ✨ AI解説を生成（Gemini API）
+      </button>
+      <button type="button" class="btn btn-secondary btn-sm js-open-web-gemini" style="border-color:#818cf8; color:#3730a3; background:#eef2ff;">
+        💬 ブラウザ版Geminiで解説（無料）
       </button>
       <button type="button" class="btn btn-secondary btn-sm js-open-ai-setting">
         ⚙️ AI設定
@@ -1147,10 +1150,33 @@ function bindExplainHelperButtons(container, q, official, chosen = [], isCorrect
     runGeminiExplainIntoSlot(slot, q, official, chosen, { forceRegen: false });
   }
 
+  const buildPromptText = () => {
+    const chosenLine =
+      Array.isArray(chosen) && chosen.length > 0
+        ? `・私が選んだ番号：${chosen.join("・")}（間違いの場合はなぜ誤りかも解説）\n`
+        : "";
+    return `日本の薬剤師国家試験・CBTの先生として、以下の過去問をわかりやすく解説してください。\n・公式正答（${official.join("・")}）がなぜ正しいか\n${chosenLine}・他の選択肢がなぜ誤りか\n・試験で覚えるべき重要ポイント・ゴロ\n\n【第${q.exam}回 問${q.q_no}（${q.section} ／ ${q.subject}）】\n${q.text || q.snippet}`;
+  };
+
+  const webGeminiBtn = container.querySelector(".js-open-web-gemini");
+  if (webGeminiBtn) {
+    webGeminiBtn.addEventListener("click", async () => {
+      const promptText = buildPromptText();
+      try {
+        await navigator.clipboard.writeText(promptText);
+        webGeminiBtn.textContent = "✅ コピー済！Geminiに貼り付けて送信";
+        setTimeout(() => (webGeminiBtn.textContent = "💬 ブラウザ版Geminiで解説（無料）"), 4000);
+      } catch (_) {
+        // クリップボード失敗時は別タブだけ開く
+      }
+      window.open("https://gemini.google.com/app", "_blank", "noopener,noreferrer");
+    });
+  }
+
   const copyBtn = container.querySelector(".js-copy-ai-prompt");
   if (copyBtn) {
     copyBtn.addEventListener("click", async () => {
-      const promptText = `日本の薬剤師国家試験の先生として、以下の過去問をわかりやすく解説してください。\n・正解（${official.join("・")}）がなぜ正しいか\n・他の選択肢がなぜ誤りか\n・試験で覚えるべき重要ポイント\n\n【第${q.exam}回 問${q.q_no}（${q.subject}）】\n${q.text || q.snippet}`;
+      const promptText = buildPromptText();
       try {
         await navigator.clipboard.writeText(promptText);
         copyBtn.textContent = "✅ コピーしました！";
