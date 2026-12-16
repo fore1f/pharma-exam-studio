@@ -203,8 +203,8 @@ function buildSyncableProgressPayload() {
     aiExplains: {},
   };
 
-  // スプレッドシート同期枠（45,000文字×6列=270,000文字）を超えないよう、新しいAI解説を優先して安全上限(240,000文字)内に収める
-  const MAX_SYNC_CHARS = 240000;
+  // GoogleドライブJSON保存対応（最大400万文字＝全3,450問のAI解説もまるごと保存可能）
+  const MAX_SYNC_CHARS = 4000000;
   const rawExplains = state.progress.aiExplains || {};
   const entries = Object.entries(rawExplains).sort((a, b) => (b[1]?.ts || 0) - (a[1]?.ts || 0));
   let currentLen = JSON.stringify(basePayload).length;
