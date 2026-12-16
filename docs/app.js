@@ -1327,6 +1327,9 @@ function bindAiSettingModalControls() {
 function cleanLatexMathToReadableHtml(expr) {
   let s = String(expr || "");
   // 1. ギリシャ文字・数学記号・矢印を先に変換（\mu\text{g/mL} が \mug/mL になるのを防ぐ）
+  // \xrightarrow{...}（矢印の上のラベル）を先に処理
+  s = s.replace(/\\xrightarrow\{((?:[^{}]|\{[^{}]*\})*)\}/g, " —($1)→ ");
+  s = s.replace(/\\xleftarrow\{((?:[^{}]|\{[^{}]*\})*)\}/g, " ←($1)— ");
   const repMap = [
     [/\\rightarrow|\\to(?![a-zA-Z])/g, "→"],
     [/\\leftarrow/g, "←"],
