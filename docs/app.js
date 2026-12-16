@@ -1553,7 +1553,6 @@ async function runGeminiExplainIntoSlot(slot, q, official, chosen = [], { forceR
         contents: [{ role: "user", parts }],
         generationConfig: {
           temperature: 0.3,
-          maxOutputTokens: 4096,
         },
       }),
     });
